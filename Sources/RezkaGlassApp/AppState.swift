@@ -135,6 +135,7 @@ public final class AppState: ObservableObject {
     @Published public var isPiPMode: Bool = false
     @Published public var isSystemDarkMode: Bool = AppState.detectSystemDarkMode()
     public let downloadManager = DownloadManager()
+    public let updater = AppUpdater()
     @Published public var offlineTabIDs: Set<UUID> = []
 
     public var isActiveTabOffline: Bool {
@@ -217,6 +218,15 @@ public final class AppState: ObservableObject {
             self?.catalogClient ?? CatalogClient()
         }
         self.downloadManager.reloadForCurrentDirectory()
+
+        self.updater.onStatusBanner = { [weak self] message in
+            self?.statusBanner = message
+        }
+        self.updater.onBeforeRelaunch = { [weak self] in
+            self?.player.setPaused(true)
+            try? self?.config.save()
+        }
+        self.updater.configureAutoCheck(enabled: loadedConfig.autoCheckUpdates)
 
         self.player.configure(
             playerConfig: loadedConfig.player,
@@ -4037,9 +4047,16 @@ public final class AppState: ObservableObject {
 
     // MARK: - Сохранение настроек
 
+    public func setAutoCheckUpdates(_ enabled: Bool) {
+        config.autoCheckUpdates = enabled
+        try? config.save()
+        updater.configureAutoCheck(enabled: enabled)
+    }
+
     public func saveConfig() {
         try? config.save()
         applyAppKitAppearance(config.appearance.themeMode)
+        updater.configureAutoCheck(enabled: config.autoCheckUpdates)
         player.configure(playerConfig: config.player, enhancementConfig: config.enhancements)
         Task {
             await catalogClient.updateConfig(config.mirror)

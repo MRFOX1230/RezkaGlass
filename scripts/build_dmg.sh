@@ -5,7 +5,7 @@ SCRIPT_DIR="${0:A:h}"
 PROJECT_DIR="${SCRIPT_DIR:h}"
 cd "$PROJECT_DIR"
 
-VERSION="${1:-2.0.0}"
+VERSION="${1:-1.0.0}"
 APP_PATH="$PROJECT_DIR/build/RezkaGlass.app"
 DMG_NAME="RezkaGlass-${VERSION}-arm64.dmg"
 DMG_PATH="$PROJECT_DIR/build/$DMG_NAME"

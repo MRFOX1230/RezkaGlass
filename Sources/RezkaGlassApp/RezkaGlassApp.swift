@@ -54,6 +54,7 @@ struct RezkaGlassApp: App {
                 .environmentObject(appState.tabManager)
                 .environmentObject(appState.player)
                 .environmentObject(appState.downloadManager)
+                .environmentObject(appState.updater)
                 .frame(minWidth: 1160, minHeight: 760)
                 .onAppear {
                     appDelegate.onOpenMainWindow = { [openWindow] in
@@ -68,6 +69,13 @@ struct RezkaGlassApp: App {
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unifiedCompact)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Проверить обновления…") {
+                    Task { await appState.updater.checkForUpdates(manual: true) }
+                }
+                .disabled(appState.updater.state.isBusy)
+            }
+
             CommandGroup(after: .newItem) {
                 Button("Восстановить закрытую вкладку") {
                     _ = appState.tabManager.reopenLastClosedTab()

@@ -347,6 +347,7 @@ public struct AppConfig: Codable, Hashable, Sendable {
     public var enhancements: EnhancementConfig
     public var onboardingCompleted: Bool
     public var downloadDirectoryPath: String?
+    public var autoCheckUpdates: Bool
 
     public init(
         appearance: AppearanceConfig = AppearanceConfig(),
@@ -355,7 +356,8 @@ public struct AppConfig: Codable, Hashable, Sendable {
         player: PlayerConfig = PlayerConfig(),
         enhancements: EnhancementConfig = EnhancementConfig(),
         onboardingCompleted: Bool = false,
-        downloadDirectoryPath: String? = nil
+        downloadDirectoryPath: String? = nil,
+        autoCheckUpdates: Bool = true
     ) {
         self.appearance = appearance
         self.mirror = mirror
@@ -364,10 +366,11 @@ public struct AppConfig: Codable, Hashable, Sendable {
         self.enhancements = enhancements
         self.onboardingCompleted = onboardingCompleted
         self.downloadDirectoryPath = downloadDirectoryPath
+        self.autoCheckUpdates = autoCheckUpdates
     }
 
     enum CodingKeys: String, CodingKey {
-        case appearance, mirror, ratings, player, enhancements, onboardingCompleted, downloadDirectoryPath
+        case appearance, mirror, ratings, player, enhancements, onboardingCompleted, downloadDirectoryPath, autoCheckUpdates
     }
 
     public init(from decoder: Decoder) throws {
@@ -379,6 +382,7 @@ public struct AppConfig: Codable, Hashable, Sendable {
         self.enhancements = (try? container.decode(EnhancementConfig.self, forKey: .enhancements)) ?? EnhancementConfig()
         self.onboardingCompleted = (try? container.decode(Bool.self, forKey: .onboardingCompleted)) ?? false
         self.downloadDirectoryPath = try? container.decodeIfPresent(String.self, forKey: .downloadDirectoryPath)
+        self.autoCheckUpdates = (try? container.decode(Bool.self, forKey: .autoCheckUpdates)) ?? true
     }
 
     public static var defaultDownloadsDirectoryURL: URL {

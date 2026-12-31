@@ -7,6 +7,7 @@ struct SettingsView: View {
     @Environment(\.themePalette) private var palette
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var player: MPVEngine
+    @EnvironmentObject private var updater: AppUpdater
 
     @LocalState private var showMirrorWarning: Bool = false
     @LocalState private var showDiagnostics: Bool = false
@@ -14,9 +15,21 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Text("Настройки")
-                    .font(.system(size: 26, weight: .bold))
-                    .foregroundStyle(palette.primaryText)
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text("Настройки")
+                        .font(.system(size: 26, weight: .bold))
+                        .foregroundStyle(palette.primaryText)
+
+                    Text("v\(updater.currentVersion)")
+                        .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.secondaryText)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(palette.subtleFill, in: Capsule())
+                        .overlay(Capsule().strokeBorder(palette.border, lineWidth: 0.7))
+
+                    Spacer()
+                }
 
                 // 0. Тема оформления
                 settingsCard(title: "Тема оформления и внешний вид", icon: "paintbrush.pointed.fill") {
@@ -336,7 +349,60 @@ struct SettingsView: View {
                         .font(.system(size: 13.5))
                 }
 
-                // 5. Диагностика libmpv
+                // 5. Обновления приложения и версия
+                settingsCard(title: "Обновления и версия приложения", icon: "arrow.triangle.2.circlepath.circle.fill") {
+                    HStack(spacing: 14) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 8) {
+                                Text("RezkaGlass \(updater.currentVersion)")
+                                    .font(.system(size: 15, weight: .bold))
+                                    .foregroundStyle(palette.primaryText)
+                                Text("сборка \(updater.currentBuildNumber)")
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundStyle(palette.mutedText)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2)
+                                    .background(palette.subtleFill, in: Capsule())
+                            }
+                            Text("При выходе новой версии на GitHub приложение автоматически скачает обновление, заменит сборку и перезапустится.")
+                                .font(.system(size: 13))
+                                .foregroundStyle(palette.secondaryText)
+                        }
+
+                        Spacer()
+
+                        Button {
+                            Task { await updater.checkForUpdates(manual: true) }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if updater.state.isBusy {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                } else {
+                                    Image(systemName: "arrow.clockwise")
+                                }
+                                Text(updater.state.isBusy ? "Обновление…" : "Проверить обновления")
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(updater.state.isBusy)
+                    }
+
+                    updateStatusView
+
+                    Divider().overlay(palette.divider)
+
+                    Toggle(
+                        "Автоматически проверять и устанавливать обновления",
+                        isOn: Binding(
+                            get: { appState.config.autoCheckUpdates },
+                            set: { appState.setAutoCheckUpdates($0) }
+                        )
+                    )
+                    .font(.system(size: 14))
+                }
+
+                // 6. Диагностика libmpv
                 settingsCard(title: "Диагностика движка libmpv", icon: "wrench.and.screwdriver") {
                     HStack {
                         Circle()
@@ -389,6 +455,80 @@ struct SettingsView: View {
             .frame(maxWidth: 840)
         }
     }
+
+    @ViewBuilder
+    private var updateStatusView: some View {
+        switch updater.state {
+        case .idle:
+            EmptyView()
+        case .checking:
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Проверка обновлений на GitHub…")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(palette.secondaryText)
+            }
+            .padding(.top, 2)
+        case .upToDate(let checkedAt):
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                Text("Установлена актуальная версия (\(updater.currentVersion)) · проверено в \(Self.timeFormatter.string(from: checkedAt))")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.green)
+            }
+            .padding(.top, 2)
+        case .downloading(let version, let progress):
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Скачивание RezkaGlass \(version)…")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                    Spacer()
+                    Text("\(Int((progress * 100).rounded()))%")
+                        .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.secondaryText)
+                }
+                ProgressView(value: progress)
+                    .progressViewStyle(.linear)
+            }
+            .padding(.top, 2)
+        case .installing(let version):
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Установка RezkaGlass \(version) без открытия DMG…")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(palette.accent)
+            }
+            .padding(.top, 2)
+        case .relaunching(let version):
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Обновление \(version) установлено — перезапуск приложения…")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.green)
+            }
+            .padding(.top, 2)
+        case .error(let message):
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                Text(message)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.orange)
+            }
+            .padding(.top, 2)
+        }
+    }
+
+    private static let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
 
     private func statusBadge(_ status: MirrorConnectionStatus) -> some View {
         let color: Color = {
