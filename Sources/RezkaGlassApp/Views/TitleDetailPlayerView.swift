@@ -36,7 +36,9 @@ struct TitleDetailPlayerView: View {
     private let playerAnchorID = "rezka-player-block"
 
     var body: some View {
-        ScrollViewReader { scrollProxy in
+        GeometryReader { scrollGeo in
+            let viewportW = max(320, scrollGeo.size.width)
+            ScrollViewReader { scrollProxy in
             // Единый нативный ScrollView без NSTableView (SwiftUI.List):
             // 1) Блок плеера `MPVMetalHostView` (`CAOpenGLLayer`) НИКОГДА не демонтируется при прокрутке к сериям/комментариям;
             // 2) Нулевые скачки `estimatedRowHeight` у NSTableView и 120 Гц GPU-трансляция слоёв CoreAnimation;
@@ -144,7 +146,7 @@ struct TitleDetailPlayerView: View {
                             Color.clear.frame(height: 28)
                         }
                     }
-                    .containerRelativeFrame(.horizontal)
+                    .frame(width: viewportW, alignment: .top)
                     .background(
                         VerticalScrollElasticityLock()
                             .frame(width: 0, height: 0)
@@ -152,19 +154,15 @@ struct TitleDetailPlayerView: View {
                     )
                 }
             }
-            .background(
-                GeometryReader { geo in
-                    Color.clear
-                        .onAppear {
-                            let w = max(320, min(1240, geo.size.width) - 72)
-                            if abs(measuredColumnWidth - w) > 1 { measuredColumnWidth = w }
-                        }
-                        .onChange(of: geo.size.width) { _, newWidth in
-                            let w = max(320, min(1240, newWidth) - 72)
-                            if abs(measuredColumnWidth - w) > 1 { measuredColumnWidth = w }
-                        }
-                }
-            )
+            .frame(width: scrollGeo.size.width, height: scrollGeo.size.height)
+            .onAppear {
+                let w = max(320, min(1240, viewportW) - 72)
+                if abs(measuredColumnWidth - w) > 1 { measuredColumnWidth = w }
+            }
+            .onChange(of: viewportW) { _, newWidth in
+                let w = max(320, min(1240, newWidth) - 72)
+                if abs(measuredColumnWidth - w) > 1 { measuredColumnWidth = w }
+            }
             .task(id: tabManager.activeTabID) {
                 // При переходе на новый тайтл сбрасываем скролл в самый верх.
                 // Если тайтл уже в кэше — показываем его мгновенно без задержки и скрытия!
@@ -178,6 +176,7 @@ struct TitleDetailPlayerView: View {
                     isTitleEntered = true
                 }
             }
+        }
         }
         .alert(
             "Удалить скачанную серию с диска?",

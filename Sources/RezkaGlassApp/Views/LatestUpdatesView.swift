@@ -90,6 +90,8 @@ struct LatestUpdatesView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .padding(.top, 90)
             } else {
+                GeometryReader { scrollGeo in
+                let viewportW = max(320, scrollGeo.size.width)
                 ScrollView(.vertical, showsIndicators: true) {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(orderedDates, id: \.self) { date in
@@ -116,12 +118,14 @@ struct LatestUpdatesView: View {
                     }
                     .padding(.horizontal, 26)
                     .padding(.bottom, 24)
-                    .containerRelativeFrame(.horizontal)
+                    .frame(width: viewportW, alignment: .leading)
                     .background(
                         VerticalScrollElasticityLock()
                             .frame(width: 0, height: 0)
                             .allowsHitTesting(false)
                     )
+                }
+                .frame(width: scrollGeo.size.width, height: scrollGeo.size.height)
                 }
             }
         }

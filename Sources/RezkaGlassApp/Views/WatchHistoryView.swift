@@ -131,6 +131,8 @@ private struct WatchHistoryListContentView: View, Equatable {
     }
 
     var body: some View {
+        GeometryReader { scrollGeo in
+        let viewportW = max(320, scrollGeo.size.width)
         ScrollView(.vertical, showsIndicators: true) {
             LazyVStack(alignment: .leading, spacing: 10) {
                 if !serverWatchHistory.isEmpty {
@@ -205,12 +207,14 @@ private struct WatchHistoryListContentView: View, Equatable {
             }
             .padding(.horizontal, 26)
             .padding(.bottom, 24)
-            .containerRelativeFrame(.horizontal)
+            .frame(width: viewportW, alignment: .leading)
             .background(
                 VerticalScrollElasticityLock()
                     .frame(width: 0, height: 0)
                     .allowsHitTesting(false)
             )
+        }
+        .frame(width: scrollGeo.size.width, height: scrollGeo.size.height)
         }
     }
 }

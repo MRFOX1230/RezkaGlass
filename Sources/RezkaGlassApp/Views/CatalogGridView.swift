@@ -107,8 +107,11 @@ struct CatalogGridView: View {
             //    постоянно удерживаются в CoreAnimation-слоях GPU — 0 пересозданий NSScrollView/NSHostingView и 0 скачков высоты при скролле Главной вверх-вниз!
             // 2) Последующие страницы бесконечной ленты рендерятся лениво через LazyVStack с точным шагом высоты 329pt.
             let rowChunks = chunkItems(items, columns: gridColumnCount)
-            ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 0) {
+            GeometryReader { scrollGeo in
+                let viewportW = max(320, scrollGeo.size.width)
+                let computedPosterH = round(max(100, (viewportW - 52 - 16 * CGFloat(gridColumnCount - 1)) / CGFloat(gridColumnCount)) * 1.5)
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 0) {
                     if isHomeMode && appState.searchQuery.isEmpty && appState.filter.contentType == nil {
                         personalizedRecommendationsShelf
                             .padding(.top, 4)
@@ -200,7 +203,7 @@ struct CatalogGridView: View {
                                     chunkID: chunk.id,
                                     items: chunk.items,
                                     gridColumnCount: gridColumnCount,
-                                    posterHeight: cardPosterHeight,
+                                    posterHeight: computedPosterH,
                                     ratingsCount: ratingsCount,
                                     reactionsVersion: reactionsVersion,
                                     bookmarkFoldersCount: foldersCount,
@@ -221,7 +224,7 @@ struct CatalogGridView: View {
                                         chunkID: chunk.id,
                                         items: chunk.items,
                                         gridColumnCount: gridColumnCount,
-                                        posterHeight: cardPosterHeight,
+                                        posterHeight: computedPosterH,
                                         ratingsCount: ratingsCount,
                                         reactionsVersion: reactionsVersion,
                                         bookmarkFoldersCount: foldersCount,
@@ -265,25 +268,16 @@ struct CatalogGridView: View {
                 }
                 .padding(.horizontal, 26)
                 .padding(.bottom, 28)
-                .containerRelativeFrame(.horizontal)
+                .frame(width: viewportW, alignment: .leading)
                 .background(
                     VerticalScrollElasticityLock()
                         .frame(width: 0, height: 0)
                         .allowsHitTesting(false)
                 )
             }
-        }
-        .background(
-            GeometryReader { geo in
-                Color.clear
-                    .onAppear {
-                        updateGridColumns(for: geo.size.width)
-                    }
-                    .onChange(of: geo.size.width) { _, newW in
-                        updateGridColumns(for: newW)
-                    }
+            .frame(width: scrollGeo.size.width, height: scrollGeo.size.height)
             }
-        )
+        }
     }
 
     private struct CatalogRowChunk: Identifiable {

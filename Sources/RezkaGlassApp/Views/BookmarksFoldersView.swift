@@ -219,8 +219,11 @@ struct BookmarksFoldersView: View {
                 .padding(.top, 80)
             } else {
                 let rowChunks = chunkBookmarks(appState.bookmarks, columns: gridColumnCount)
-                let cardTotalHeight = cardPosterHeight + 63
                 let _ = appState.titleReactionsVersion
+                GeometryReader { scrollGeo in
+                let viewportW = max(320, scrollGeo.size.width)
+                let computedPosterH = round(max(100, (viewportW - 52 - 16 * CGFloat(gridColumnCount - 1)) / CGFloat(gridColumnCount)) * 1.5)
+                let cardTotalHeight = computedPosterH + 63
                 ScrollView(.vertical, showsIndicators: true) {
                     LazyVStack(spacing: 16) {
                         ForEach(Array(rowChunks.enumerated()), id: \.element.id) { rowIndex, chunk in
@@ -241,7 +244,7 @@ struct BookmarksFoldersView: View {
                                         isDisliked: appState.isTitleDisliked(item),
                                         onToggleLike: { appState.toggleLikeForTitle(item) },
                                         onToggleDislike: { appState.toggleDislikeForTitle(item) },
-                                        fixedPosterHeight: cardPosterHeight,
+                                        fixedPosterHeight: computedPosterH,
                                         enableContextMenu: true
                                     )
                                     .equatable()
@@ -285,22 +288,17 @@ struct BookmarksFoldersView: View {
                     .padding(.horizontal, 26)
                     .padding(.top, 4)
                     .padding(.bottom, 26)
-                    .containerRelativeFrame(.horizontal)
+                    .frame(width: viewportW, alignment: .leading)
                     .background(
                         VerticalScrollElasticityLock()
                             .frame(width: 0, height: 0)
                             .allowsHitTesting(false)
                     )
                 }
+                .frame(width: scrollGeo.size.width, height: scrollGeo.size.height)
+                }
             }
         }
-        .background(
-            GeometryReader { geo in
-                Color.clear
-                    .onAppear { updateGridColumns(for: geo.size.width) }
-                    .onChange(of: geo.size.width) { _, newW in updateGridColumns(for: newW) }
-            }
-        )
         .task {
             if appState.bookmarkFolders.isEmpty && appState.isAuthenticated {
                 await appState.refreshBookmarkFoldersAndItems()

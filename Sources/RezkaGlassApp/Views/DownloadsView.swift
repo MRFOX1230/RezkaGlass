@@ -72,6 +72,8 @@ struct DownloadsView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .padding(.top, 90)
             } else {
+                GeometryReader { scrollGeo in
+                let viewportW = max(320, scrollGeo.size.width)
                 ScrollView(.vertical, showsIndicators: true) {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         if !activeTitleIds.isEmpty {
@@ -102,12 +104,14 @@ struct DownloadsView: View {
                     }
                     .padding(.horizontal, 26)
                     .padding(.bottom, 24)
-                    .containerRelativeFrame(.horizontal)
+                    .frame(width: viewportW, alignment: .leading)
                     .background(
                         VerticalScrollElasticityLock()
                             .frame(width: 0, height: 0)
                             .allowsHitTesting(false)
                     )
+                }
+                .frame(width: scrollGeo.size.width, height: scrollGeo.size.height)
                 }
             }
         }

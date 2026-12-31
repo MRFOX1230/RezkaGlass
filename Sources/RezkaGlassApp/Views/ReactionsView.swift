@@ -108,6 +108,9 @@ struct ReactionsView: View {
                 let rowChunks = chunkReactions(items, columns: gridColumnCount)
                 let eagerCount = min(8, rowChunks.count)
                 let reactionsVersion = appState.titleReactionsVersion
+                GeometryReader { scrollGeo in
+                let viewportW = max(320, scrollGeo.size.width)
+                let computedPosterH = round(max(100, (viewportW - 52 - 16 * CGFloat(gridColumnCount - 1)) / CGFloat(gridColumnCount)) * 1.5)
                 ScrollView(.vertical, showsIndicators: true) {
                     VStack(spacing: 0) {
                         // Первые 8 рядов (48 карточек) удерживаются в готовых слоях GPU — 0 пересозданий при скролле «Оценок»!
@@ -119,7 +122,7 @@ struct ReactionsView: View {
                                     items: chunk.items,
                                     gridColumnCount: gridColumnCount,
                                     isLikedTab: selectedTab == .liked,
-                                    posterHeight: cardPosterHeight,
+                                    posterHeight: computedPosterH,
                                     reactionsVersion: reactionsVersion,
                                     palette: palette,
                                     appState: appState
@@ -137,7 +140,7 @@ struct ReactionsView: View {
                                         items: chunk.items,
                                         gridColumnCount: gridColumnCount,
                                         isLikedTab: selectedTab == .liked,
-                                        posterHeight: cardPosterHeight,
+                                        posterHeight: computedPosterH,
                                         reactionsVersion: reactionsVersion,
                                         palette: palette,
                                         appState: appState
@@ -151,12 +154,14 @@ struct ReactionsView: View {
                     .padding(.horizontal, 26)
                     .padding(.top, 6)
                     .padding(.bottom, 26)
-                    .containerRelativeFrame(.horizontal)
+                    .frame(width: viewportW, alignment: .leading)
                     .background(
                         VerticalScrollElasticityLock()
                             .frame(width: 0, height: 0)
                             .allowsHitTesting(false)
                     )
+                }
+                .frame(width: scrollGeo.size.width, height: scrollGeo.size.height)
                 }
             }
         }
@@ -168,13 +173,6 @@ struct ReactionsView: View {
             let current = selectedTab == .liked ? appState.likedReactionTitles : appState.dislikedReactionTitles
             PosterImageCache.shared.prefetch(urls: current.compactMap(\.posterURL))
         }
-        .background(
-            GeometryReader { geo in
-                Color.clear
-                    .onAppear { updateGridColumns(for: geo.size.width) }
-                    .onChange(of: geo.size.width) { _, newW in updateGridColumns(for: newW) }
-            }
-        )
     }
 
     private func reactionTabPill(tab: ReactionTab, icon: String, count: Int, activeColor: Color) -> some View {
