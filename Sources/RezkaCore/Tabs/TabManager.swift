@@ -11,6 +11,7 @@ public final class TabManager: ObservableObject {
     @Published public private(set) var closedTabStack: [TabSession] = []
 
     private let storageURL: URL?
+    private static let ioQueue = DispatchQueue(label: "com.rezkaglass.tabs.io", qos: .utility)
     public let maxOpenTabs: Int
     private let maxClosedStackSize: Int
 
@@ -257,22 +258,27 @@ public final class TabManager: ObservableObject {
 
     public func save() {
         guard let storageURL else { return }
-        do {
-            try FileManager.default.createDirectory(
-                at: storageURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            let state = PersistedState(tabs: tabs, activeTabID: activeTabID)
-            let data = try JSONEncoder().encode(state)
-            try data.write(to: storageURL, options: .atomic)
-        } catch {
-            // Non-fatal persistence error
+        let snapshot = PersistedState(tabs: tabs, activeTabID: activeTabID)
+        Self.ioQueue.async {
+            do {
+                try FileManager.default.createDirectory(
+                    at: storageURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                let data = try JSONEncoder().encode(snapshot)
+                try data.write(to: storageURL, options: .atomic)
+            } catch {
+                // Non-fatal persistence error
+            }
         }
     }
 
     public func load() {
-        guard let storageURL,
-              let data = try? Data(contentsOf: storageURL),
+        guard let storageURL else { return }
+        let data: Data? = Self.ioQueue.sync {
+            try? Data(contentsOf: storageURL)
+        }
+        guard let data,
               let state = try? JSONDecoder().decode(PersistedState.self, from: data) else {
             return
         }

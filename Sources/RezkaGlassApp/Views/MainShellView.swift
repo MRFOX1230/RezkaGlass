@@ -317,30 +317,42 @@ struct MainShellView: View {
                                 : Color(red: 0.955, green: 0.962, blue: 0.976))
                                 .ignoresSafeArea()
 
+                            // Главную (CatalogGridView с полками и сеткой) держим прогретой в иерархии,
+                            // чтобы возврат на Главную из вкладок/разделов был мгновенным (<1 кадра) без пересоздания NSTableView.
+                            let showHome = (tabManager.activeTabID == nil && appState.selectedSection == .home)
+                            CatalogGridView(
+                                title: appState.filter.contentType?.displayName ?? "Главная",
+                                items: appState.catalogItems,
+                                showFilters: true,
+                                isHomeMode: true
+                            )
+                            .opacity(showHome ? 1 : 0)
+                            .allowsHitTesting(showHome)
+                            .zIndex(showHome ? 1 : 0)
+
                             if tabManager.activeTabID != nil {
                                 TitleDetailPlayerView()
-                            } else {
-                                switch appState.selectedSection {
-                                case .home:
-                                    CatalogGridView(
-                                        title: appState.filter.contentType?.displayName ?? "Главная",
-                                        items: appState.catalogItems,
-                                        showFilters: true,
-                                        isHomeMode: true
-                                    )
-                                case .updates:
-                                    LatestUpdatesView()
-                                case .bookmarks:
-                                    BookmarksFoldersView()
-                                case .history:
-                                    WatchHistoryView()
-                                case .reactions:
-                                    ReactionsView()
-                                case .downloads:
-                                    DownloadsView()
-                                case .settings:
-                                    SettingsView()
+                                    .zIndex(2)
+                            } else if appState.selectedSection != .home {
+                                Group {
+                                    switch appState.selectedSection {
+                                    case .home:
+                                        EmptyView()
+                                    case .updates:
+                                        LatestUpdatesView()
+                                    case .bookmarks:
+                                        BookmarksFoldersView()
+                                    case .history:
+                                        WatchHistoryView()
+                                    case .reactions:
+                                        ReactionsView()
+                                    case .downloads:
+                                        DownloadsView()
+                                    case .settings:
+                                        SettingsView()
+                                    }
                                 }
+                                .zIndex(2)
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)

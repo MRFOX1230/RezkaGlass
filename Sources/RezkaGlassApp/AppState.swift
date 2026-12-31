@@ -3261,22 +3261,18 @@ public final class AppState: ObservableObject {
             return
         }
 
-        // Перед уходом на другую вкладку мгновенно сохраняем точную секунду и последний видеокадр
-        // предыдущей вкладки, чтобы при возврате не было чёрного экрана.
+        // Перед уходом на другую вкладку сохраняем точную секунду предыдущей вкладки без синхронного glReadPixels
+        // (синхронное чтение кадра из OpenGL блокировало MainActor и GPU на 50–300 мс при каждом переключении вкладок).
         if let prevTabID = loadedPlayerTabID,
            prevTabID != session.id,
-           player.currentStreamURL != nil {
-            if let snap = player.captureCurrentFrameSnapshot() {
-                tabFrameSnapshots[prevTabID] = snap
-            }
-            if player.currentTime > 0.5 {
-                tabManager.updatePlaybackState(
-                    tabID: prevTabID,
-                    timestamp: player.currentTime,
-                    duration: player.duration,
-                    persistToDisk: false
-                )
-            }
+           player.currentStreamURL != nil,
+           player.currentTime > 0.5 {
+            tabManager.updatePlaybackState(
+                tabID: prevTabID,
+                timestamp: player.currentTime,
+                duration: player.duration,
+                persistToDisk: false
+            )
         }
 
         loadedPlayerTabID = session.id

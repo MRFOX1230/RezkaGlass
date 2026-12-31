@@ -9,11 +9,15 @@ struct SidebarView: View {
     @EnvironmentObject private var downloadManager: DownloadManager
     @LocalState private var showProfilePopover = false
 
+    private static let cachedAppIcon: NSImage? = {
+        guard let iconURL = Bundle.main.url(forResource: "AppIcon1024", withExtension: "png") else { return nil }
+        return NSImage(contentsOf: iconURL)
+    }()
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 10) {
-                if let iconURL = Bundle.main.url(forResource: "AppIcon1024", withExtension: "png"),
-                   let nsIcon = NSImage(contentsOf: iconURL) {
+                if let nsIcon = Self.cachedAppIcon {
                     Image(nsImage: nsIcon)
                         .resizable()
                         .interpolation(.high)

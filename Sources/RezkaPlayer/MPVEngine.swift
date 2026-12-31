@@ -497,7 +497,7 @@ public final class MPVEngine: ObservableObject {
         activeGLLayer?.resetOpticalFlowHistory()
         syncLayerDisplayLinkState()
         if let layer = activeGLLayer, layer.bounds.width > 1, layer.bounds.height > 1 {
-            layer.display()
+            layer.setNeedsDisplay()
         }
     }
 
@@ -751,7 +751,7 @@ public final class MPVEngine: ObservableObject {
         self.isAwaitingNewVideoFrame = true
         self.activeGLLayer?.setBlankFrame(true)
         if let layer = activeGLLayer, layer.bounds.width > 1, layer.bounds.height > 1 {
-            layer.display()
+            layer.setNeedsDisplay()
         }
         var hdrs: [String: String] = [:]
         if let ua = userAgent, !ua.isEmpty { hdrs["User-Agent"] = ua }

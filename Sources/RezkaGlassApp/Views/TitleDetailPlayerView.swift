@@ -186,12 +186,15 @@ struct TitleDetailPlayerView: View {
                 }
             )
             .task(id: tabManager.activeTabID) {
-                // При переходе на новый тайтл всегда сбрасываем скролл в самый верх
+                // При переходе на новый тайтл сбрасываем скролл в самый верх.
+                // Если тайтл уже в кэше — показываем его мгновенно без задержки и скрытия!
                 scrollProxy.scrollTo(topAnchorID, anchor: .top)
-                isTitleEntered = false
-                try? await Task.sleep(nanoseconds: 16_000_000)
-                guard !Task.isCancelled else { return }
-                withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                if appState.isLoadingDetail {
+                    isTitleEntered = false
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        isTitleEntered = true
+                    }
+                } else {
                     isTitleEntered = true
                 }
             }
