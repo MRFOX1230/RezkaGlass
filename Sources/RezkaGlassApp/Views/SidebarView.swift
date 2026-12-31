@@ -256,6 +256,8 @@ struct SidebarView: View {
                 Task { await appState.refreshWatchHistory(force: false) }
             } else if section == .updates {
                 Task { await appState.refreshSeriesUpdates(force: false) }
+            } else if section == .reactions {
+                appState.reconcileUnlinkedReactionsInBackground()
             }
         } label: {
             HStack(spacing: 10) {

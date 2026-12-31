@@ -202,6 +202,7 @@ public final class AppState: ObservableObject {
     private var preferredCDNHost: String?
     private var currentCatalogPage: Int = 1
     private var currentBookmarksPage: Int = 1
+    private var lastServerProgressSyncByTitle: [String: (key: String, at: Date)] = [:]
     private var lastHomeShelvesFetchedAt: Date = .distantPast
     private var lastBookmarksFetchedAt: Date = .distantPast
     private var lastHistoryFetchedAt: Date = .distantPast
@@ -331,6 +332,12 @@ public final class AppState: ObservableObject {
                         lastDiskPersistTime = now
                         Task {
                             await self.progressStore.saveProgress(record, enqueueRemoteSync: true)
+                            await self.pushEpisodeProgressToRezkaServer(
+                                tab: tab,
+                                positionSeconds: time,
+                                durationSeconds: dur,
+                                force: record.isCompleted
+                            )
                             if record.isCompleted {
                                 await self.refreshContinueWatching()
                             }
@@ -369,6 +376,12 @@ public final class AppState: ObservableObject {
                 )
                 Task {
                     await self.progressStore.saveProgress(record, enqueueRemoteSync: true)
+                    await self.pushEpisodeProgressToRezkaServer(
+                        tab: tab,
+                        positionSeconds: time,
+                        durationSeconds: dur,
+                        force: true
+                    )
                     await self.refreshContinueWatching()
                 }
             }
@@ -2004,39 +2017,54 @@ public final class AppState: ObservableObject {
         }
     }
 
-    /// Единый набор ключей тайтла (ID HDRezka + русское название + все оригинальные названия через `/` и `|`),
-    /// чтобы лайки/дизлайки из рекомендаций IMDb/AniList и со страниц HDRezka всегда были единым целым без дубликатов.
-    private func allReactionKeys(for item: MediaItem) -> Set<String> {
-        if let cached = reactionKeysCache[item.id] {
-            return cached
-        }
-        var keys: Set<String> = ["id:\(item.id)"]
-        let normTitle = RecommendationEngine.normalizeTitle(item.title)
-        if !normTitle.isEmpty { keys.insert(normTitle) }
-        if let orig = item.originalTitle, !orig.isEmpty {
-            for part in orig.components(separatedBy: CharacterSet(charactersIn: "/|")) {
-                let normPart = RecommendationEngine.normalizeTitle(part)
-                if !normPart.isEmpty { keys.insert(normPart) }
+    private func addTitleKeys(title: String, year: Int?, into keys: inout Set<String>) {
+        let parts = title.components(separatedBy: CharacterSet(charactersIn: "/|"))
+        for raw in parts {
+            let norm = RecommendationEngine.normalizeTitle(raw)
+            if !norm.isEmpty {
+                keys.insert(norm)
+            }
+            // Поддержка составных названий (например, «Mushoku Tensei: Jobless Reincarnation» vs «Mushoku Tensei: Isekai Ittara Honki Dasu»)
+            if let colonRange = raw.range(of: ":") {
+                let prefixNorm = RecommendationEngine.normalizeTitle(String(raw[..<colonRange.lowerBound]))
+                if prefixNorm.count >= 5 {
+                    if let year {
+                        keys.insert("root:\(prefixNorm)|\(year)")
+                    } else {
+                        keys.insert("root:\(prefixNorm)")
+                    }
+                }
+            }
+            if let year, norm.count >= 4 {
+                keys.insert("root:\(norm)|\(year)")
             }
         }
-        if reactionKeysCache.count > 4000 {
-            reactionKeysCache.removeAll(keepingCapacity: true)
+    }
+
+    /// Единый набор ключей тайтла (ID HDRezka + русское название + все оригинальные названия через `/` и `|` + кэшированный `originalTitle` из `detailCache`),
+    /// чтобы лайки/дизлайки из рекомендаций IMDb/AniList и со страниц HDRezka всегда были единым целым без дубликатов.
+    private func allReactionKeys(for item: MediaItem) -> Set<String> {
+        var keys: Set<String> = ["id:\(item.id)"]
+        addTitleKeys(title: item.title, year: item.year, into: &keys)
+        let resolvedOriginal = item.originalTitle ?? detailCache[item.id]?.item.originalTitle
+        if let orig = resolvedOriginal, !orig.isEmpty {
+            addTitleKeys(title: orig, year: item.year, into: &keys)
         }
-        reactionKeysCache[item.id] = keys
         return keys
     }
 
     private func allReactionKeys(for entry: StoredReactionTitle) -> Set<String> {
         var keys: Set<String> = []
         if !entry.normalizedKey.isEmpty { keys.insert(entry.normalizedKey) }
-        let normTitle = RecommendationEngine.normalizeTitle(entry.title)
-        if !normTitle.isEmpty { keys.insert(normTitle) }
+        addTitleKeys(title: entry.title, year: entry.year, into: &keys)
         if let ri = entry.rezkaItem {
             keys.formUnion(allReactionKeys(for: ri))
         }
         if let ii = entry.imdbItem {
-            let normImdb = RecommendationEngine.normalizeTitle(ii.title)
-            if !normImdb.isEmpty { keys.insert(normImdb) }
+            addTitleKeys(title: ii.title, year: ii.year ?? entry.year, into: &keys)
+            if !ii.id.isEmpty {
+                keys.insert("imdb:\(ii.id.lowercased())")
+            }
         }
         return keys
     }
@@ -2044,14 +2072,15 @@ public final class AppState: ObservableObject {
     private func allReactionKeys(for rec: RankedRecommendation) -> Set<String> {
         var keys: Set<String> = []
         if !rec.normalizedKey.isEmpty { keys.insert(rec.normalizedKey) }
-        let normTitle = RecommendationEngine.normalizeTitle(rec.title)
-        if !normTitle.isEmpty { keys.insert(normTitle) }
+        addTitleKeys(title: rec.title, year: rec.year, into: &keys)
         if let ri = rec.rezkaItem {
             keys.formUnion(allReactionKeys(for: ri))
         }
         if let ii = rec.imdbItem {
-            let normImdb = RecommendationEngine.normalizeTitle(ii.title)
-            if !normImdb.isEmpty { keys.insert(normImdb) }
+            addTitleKeys(title: ii.title, year: ii.year ?? rec.year, into: &keys)
+            if !ii.id.isEmpty {
+                keys.insert("imdb:\(ii.id.lowercased())")
+            }
         }
         return keys
     }
@@ -2068,19 +2097,20 @@ public final class AppState: ObservableObject {
                 let entryKeys = allReactionKeys(for: entry)
                 if let existingIdx = result.firstIndex(where: { storedEntry($0, matches: entryKeys) }) {
                     let existing = result[existingIdx]
-                    if existing.rezkaItem == nil, let ri = entry.rezkaItem {
-                        result[existingIdx] = StoredReactionTitle(
-                            id: entry.id,
-                            normalizedKey: entry.normalizedKey,
-                            title: entry.title,
-                            year: entry.year ?? existing.year,
-                            posterURL: entry.posterURL ?? existing.posterURL,
-                            genres: entry.genres.isEmpty ? existing.genres : entry.genres,
-                            rezkaItem: ri,
-                            imdbItem: existing.imdbItem ?? entry.imdbItem,
-                            updatedAt: max(existing.updatedAt, entry.updatedAt)
-                        )
-                    }
+                    let mergedRezka = existing.rezkaItem ?? entry.rezkaItem
+                    let mergedImdb = existing.imdbItem ?? entry.imdbItem
+                    let preferred = (existing.rezkaItem != nil) ? existing : entry
+                    result[existingIdx] = StoredReactionTitle(
+                        id: mergedRezka.map { "rezka-\($0.id)" } ?? preferred.id,
+                        normalizedKey: preferred.normalizedKey,
+                        title: mergedRezka?.title ?? preferred.title,
+                        year: mergedRezka?.year ?? preferred.year ?? existing.year ?? entry.year,
+                        posterURL: mergedRezka?.posterURL ?? preferred.posterURL ?? existing.posterURL ?? entry.posterURL,
+                        genres: preferred.genres.isEmpty ? (existing.genres.isEmpty ? entry.genres : existing.genres) : preferred.genres,
+                        rezkaItem: mergedRezka,
+                        imdbItem: mergedImdb,
+                        updatedAt: max(existing.updatedAt, entry.updatedAt)
+                    )
                 } else {
                     result.append(entry)
                 }
@@ -2113,6 +2143,61 @@ public final class AppState: ObservableObject {
         }
         if changed && persistIfChanged {
             persistRecommendationReactions()
+        }
+    }
+
+    /// Тихо связывает сохранённые в «Оценках» карточки из IMDb/AniList (`rezkaItem == nil`) с соответствующими тайтлами HDRezka,
+    /// чтобы в разделе «Оценки» один и тот же фильм/аниме никогда не отображался дважды (отдельно по IMDb и отдельно по HDRezka).
+    private var isReconcilingReactions = false
+
+    public func reconcileUnlinkedReactionsInBackground() {
+        guard isAuthenticated, !isReconcilingReactions else { return }
+        let unlinked = (likedReactionTitles + dislikedReactionTitles).filter { $0.rezkaItem == nil && $0.imdbItem != nil }
+        guard !unlinked.isEmpty else {
+            deduplicateStoredReactions(persistIfChanged: true)
+            return
+        }
+        isReconcilingReactions = true
+        Task { [weak self] in
+            defer {
+                Task { @MainActor [weak self] in
+                    self?.isReconcilingReactions = false
+                }
+            }
+            guard let self else { return }
+            // Ограничиваем до 8 несвязанных записей за проход с вежливой паузой 1.6с (соблюдаем политику HDRezka)
+            for entry in unlinked.prefix(8) {
+                guard let imdb = entry.imdbItem else { continue }
+                let query = imdb.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !query.isEmpty else { continue }
+                if let results = try? await self.catalogClient.search(query: query), !results.isEmpty {
+                    let match = Self.pickBestSearchMatch(for: imdb, from: results) ?? results.first
+                    if let match {
+                        self.linkIMDbTitleToRezkaItem(recTitle: imdb.title, rezkaItem: match)
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 1_600_000_000)
+            }
+            self.deduplicateStoredReactions(persistIfChanged: true)
+        }
+    }
+
+    private static func pickBestSearchMatch(for rec: IMDbRecommendation, from results: [MediaItem]) -> MediaItem? {
+        let targetNorm = RecommendationEngine.normalizeTitle(rec.title)
+        let targetYear = rec.year
+        return results.max { lhs, rhs in
+            func score(_ item: MediaItem) -> Int {
+                var s = 0
+                let titles = [item.title, item.originalTitle ?? ""].map { RecommendationEngine.normalizeTitle($0) }
+                if titles.contains(targetNorm) { s += 100 }
+                else if titles.contains(where: { !$0.isEmpty && ($0.contains(targetNorm) || targetNorm.contains($0)) }) { s += 45 }
+                if let ty = targetYear, let iy = item.year {
+                    if ty == iy { s += 40 }
+                    else if abs(ty - iy) == 1 { s += 15 }
+                }
+                return s
+            }
+            return score(lhs) < score(rhs)
         }
     }
 
@@ -2371,6 +2456,7 @@ public final class AppState: ObservableObject {
             likedRecommendationSeeds.removeAll { $0.id == ri.id }
         } else {
             dislikedReactionTitles.insert(StoredReactionTitle.from(recommendation: rec), at: 0)
+            reconcileUnlinkedReactionsInBackground()
         }
         if let genres = rec.rezkaItem?.genres, !genres.isEmpty {
             for g in genres {
@@ -2415,6 +2501,7 @@ public final class AppState: ObservableObject {
             syncSiteRatingForReaction(postId: ri.id, score: 10)
         } else {
             likedReactionTitles.insert(StoredReactionTitle.from(recommendation: rec), at: 0)
+            reconcileUnlinkedReactionsInBackground()
         }
         dismissedRecommendationKeys.subtract(mergedKeys)
         dislikedReactionTitles.removeAll { storedEntry($0, matches: mergedKeys) }
@@ -3087,6 +3174,138 @@ public final class AppState: ObservableObject {
         self.pendingSyncCount = await progressStore.pendingSyncItems().count
     }
 
+    /// Двусторонняя синхронизация (RezkaGlass → HDRezka `/ajax/send_save/`):
+    /// отправляет текущую серию, сезон, озвучку и секунду остановки на сервер HDRezka (с защитой от спама)
+    /// и сразу обновляет локальное отображение серверной истории `/continue/`.
+    private func pushEpisodeProgressToRezkaServer(
+        tab: TabSession,
+        positionSeconds: Double,
+        durationSeconds: Double,
+        force: Bool
+    ) async {
+        guard isAuthenticated, !offlineTabIDs.contains(tab.id) else { return }
+        let syncKey = "\(tab.selectedDubbingId ?? "0")|\(tab.season)|\(tab.episode)"
+        let now = Date()
+        if let prev = lastServerProgressSyncByTitle[tab.titleId] {
+            let minInterval: TimeInterval = force ? 12 : 45
+            if prev.key == syncKey && now.timeIntervalSince(prev.at) < minInterval {
+                return
+            }
+        }
+        lastServerProgressSyncByTitle[tab.titleId] = (syncKey, now)
+
+        let item = PendingProgressSyncItem(
+            titleId: tab.titleId,
+            season: tab.season,
+            episode: tab.episode,
+            dubbingId: tab.selectedDubbingId,
+            positionSeconds: max(0, positionSeconds),
+            durationSeconds: max(0, durationSeconds)
+        )
+        do {
+            try await catalogClient.syncProgress(item)
+            await flushOfflineProgressQueue()
+            updateInMemoryServerHistoryEntry(for: tab)
+        } catch {
+            // При временной ошибке сети запись уже лежит в pendingSync `WatchProgressStore` и дошлётся позже.
+        }
+    }
+
+    private func updateInMemoryServerHistoryEntry(for tab: TabSession) {
+        let watchedInfo = tab.contentType.isEpisodic
+            ? "\(tab.season) сезон \(tab.episode) серия"
+            : "Просмотрено"
+        if let idx = serverWatchHistory.firstIndex(where: { $0.item.id == tab.titleId }) {
+            let old = serverWatchHistory[idx]
+            let updated = ServerWatchHistoryEntry(
+                id: old.id,
+                item: old.item,
+                watchedInfo: watchedInfo,
+                dubbingName: tab.selectedDubbingName ?? old.dubbingName,
+                watchDateText: "сегодня",
+                season: tab.contentType.isEpisodic ? tab.season : old.season,
+                episode: tab.contentType.isEpisodic ? tab.episode : old.episode,
+                removeSaveId: old.removeSaveId,
+                newEpisodesCount: old.newEpisodesCount,
+                newEpisodesText: old.newEpisodesText
+            )
+            serverWatchHistory.remove(at: idx)
+            serverWatchHistory.insert(updated, at: 0)
+        }
+    }
+
+    /// Двусторонняя синхронизация (HDRezka `/continue/` и страница тайтла → RezkaGlass):
+    /// сравнивает локальный прогресс на этом Mac с серверной позицией HDRezka (Android/iOS/веб)
+    /// и подтягивает более свежую серию/сезон/озвучку при открытии тайтла.
+    private func applyServerResumePositionIfNewer(session: TabSession, detail: MediaDetail) async -> TabSession {
+        guard !offlineTabIDs.contains(session.id) else { return session }
+        let localRecord = await progressStore.latestRecord(forTitleId: session.titleId)
+        let serverEntry = serverWatchHistory.first(where: { $0.item.id == session.titleId })
+
+        let serverSeason: Int? = serverEntry?.season ?? detail.initialStreamSeason
+        let serverEpisode: Int? = serverEntry?.episode ?? detail.initialStreamEpisode
+
+        var targetSeason = session.season
+        var targetEpisode = session.episode
+        var targetTimestamp = session.playbackTimestamp
+        var targetDubId = session.selectedDubbingId
+        var targetDubName = session.selectedDubbingName
+        var shouldUpdate = false
+
+        // 1. Сначала применяем локальный сохранённый прогресс, если вкладка только что открыта (timestamp < 1)
+        if targetTimestamp < 1, let local = localRecord {
+            targetSeason = local.season
+            targetEpisode = local.episode
+            targetTimestamp = local.resumePosition(rollbackSeconds: config.player.resumeRollbackSeconds)
+            if targetDubId == nil {
+                targetDubId = local.dubbingId
+                targetDubName = local.dubbingName
+            }
+            shouldUpdate = true
+        }
+
+        // 2. Сравниваем с серверной серией HDRezka (/continue/ или активная серия на странице):
+        //    если на сервере серия новее (например, смотрели на телефоне/в браузере) ИЛИ локального прогресса ещё не было —
+        //    переключаемся на серверную серию и озвучку!
+        if detail.isSeriesPlayer, let sSeason = serverSeason, let sEpisode = serverEpisode, sSeason > 0, sEpisode > 0 {
+            let serverIsAhead = (sSeason > targetSeason) || (sSeason == targetSeason && sEpisode > targetEpisode)
+            let noLocalProgress = (localRecord == nil && targetTimestamp < 1)
+            if serverIsAhead || noLocalProgress {
+                targetSeason = sSeason
+                targetEpisode = sEpisode
+                if serverIsAhead {
+                    targetTimestamp = 0
+                }
+                if let sDubName = serverEntry?.dubbingName, !sDubName.isEmpty,
+                   let matchedDub = detail.dubbings.first(where: {
+                       $0.name.localizedCaseInsensitiveContains(sDubName) || sDubName.localizedCaseInsensitiveContains($0.name)
+                   }) {
+                    targetDubId = matchedDub.id
+                    targetDubName = matchedDub.name
+                } else if targetDubId == nil, let activeDubId = detail.activeDubbingId,
+                          let activeDub = detail.dubbings.first(where: { $0.id == activeDubId }) {
+                    targetDubId = activeDub.id
+                    targetDubName = activeDub.name
+                }
+                shouldUpdate = true
+            }
+        }
+
+        if shouldUpdate {
+            tabManager.updatePlaybackState(
+                tabID: session.id,
+                timestamp: targetTimestamp,
+                dubbingId: targetDubId,
+                dubbingName: targetDubName,
+                season: targetSeason,
+                episode: targetEpisode,
+                persistToDisk: false
+            )
+            return tabManager.tabs.first(where: { $0.id == session.id }) ?? session
+        }
+        return session
+    }
+
     private func enrichRatingsInBackground(for items: [MediaItem]) {
         Task.detached(priority: .utility) { [ratingsService] in
             let enriched = await ratingsService.enrichBatch(items)
@@ -3389,9 +3608,14 @@ public final class AppState: ObservableObject {
             }
             loadInitialReviewsIfNeeded(for: cached)
             loadIMDbRecommendations(for: cached)
-            let normalizedSession = normalizeSessionSeasonIfNeeded(session, detail: cached)
-            loadStreamForSession(normalizedSession, detail: cached, autoPlay: autoPlay)
-            detectIntroOutroIfNeeded(duration: max(normalizedSession.duration, player.duration, 1440))
+            Task { @MainActor [weak self] in
+                guard let self, self.tabManager.activeTabID == session.id else { return }
+                let syncedSession = await self.applyServerResumePositionIfNewer(session: session, detail: cached)
+                let normalizedSession = self.normalizeSessionSeasonIfNeeded(syncedSession, detail: cached)
+                self.loadedPlayerContextKey = self.playerContextKey(for: normalizedSession)
+                self.loadStreamForSession(normalizedSession, detail: cached, autoPlay: autoPlay)
+                self.detectIntroOutroIfNeeded(duration: max(normalizedSession.duration, self.player.duration, 1440))
+            }
             return
         }
 
@@ -3426,6 +3650,12 @@ public final class AppState: ObservableObject {
                 guard !Task.isCancelled, self.activeDetailLoadToken == loadToken else { return }
                 self.detailCache[session.titleId] = detail
                 Self.saveDetailToDiskCache(detail)
+                if let orig = detail.item.originalTitle, !orig.isEmpty {
+                    for part in orig.components(separatedBy: CharacterSet(charactersIn: "/|")) {
+                        self.linkIMDbTitleToRezkaItem(recTitle: part, rezkaItem: detail.item)
+                    }
+                }
+                self.linkIMDbTitleToRezkaItem(recTitle: detail.item.title, rezkaItem: detail.item)
                 // Синхронизируем офлайн-снимок ТОЛЬКО при реальном онлайн-открытии страницы тайтла
                 self.downloadManager.syncOnlineDetailMetadata(detail)
                 // Пассивно запоминаем imdbId открытого тайтла в дисковый кэш для мгновенного поиска рекомендаций IMDb
@@ -3475,20 +3705,13 @@ public final class AppState: ObservableObject {
                             dubbingName: defaultDub.name
                         )
                     }
-                    if session.playbackTimestamp < 1,
-                       let saved = await progressStore.latestRecord(forTitleId: session.titleId) {
-                        let startPos = saved.resumePosition(rollbackSeconds: config.player.resumeRollbackSeconds)
-                        tabManager.updatePlaybackState(
-                            tabID: session.id,
-                            timestamp: startPos,
-                            dubbingId: saved.dubbingId,
-                            dubbingName: saved.dubbingName,
-                            season: saved.season,
-                            episode: saved.episode
-                        )
-                    }
+                    let syncedSession = await self.applyServerResumePositionIfNewer(
+                        session: self.tabManager.activeTab ?? session,
+                        detail: detail
+                    )
                     // Подготавливаем поток и список качеств НА ПАУЗЕ (без автозапуска при входе на страницу!)
-                    let latestSession = self.normalizeSessionSeasonIfNeeded(self.tabManager.activeTab ?? session, detail: detail)
+                    let latestSession = self.normalizeSessionSeasonIfNeeded(syncedSession, detail: detail)
+                    self.loadedPlayerContextKey = self.playerContextKey(for: latestSession)
                     self.loadStreamForSession(latestSession, detail: detail, autoPlay: autoPlay)
                     self.detectIntroOutroIfNeeded(duration: max(latestSession.duration, self.player.duration, 1440))
                 }
@@ -3637,6 +3860,14 @@ public final class AppState: ObservableObject {
             loadedPlayerContextKey = playerContextKey(for: updated)
             loadStreamForSession(updated, detail: detail, autoPlay: true)
             detectIntroOutroIfNeeded(duration: max(updated.duration, player.duration, 1440))
+            Task {
+                await self.pushEpisodeProgressToRezkaServer(
+                    tab: updated,
+                    positionSeconds: 0,
+                    durationSeconds: max(updated.duration, 0),
+                    force: true
+                )
+            }
         }
         syncNowPlayingInfo()
     }

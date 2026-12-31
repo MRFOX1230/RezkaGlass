@@ -15,7 +15,8 @@ struct ReactionsView: View {
     }
 
     @LocalState private var selectedTab: ReactionTab = .liked
-    @LocalState private var gridColumnCount: Int = 5
+    private let gridColumnCount: Int = 6
+    @LocalState private var cardPosterHeight: CGFloat = 240
 
     private struct ReactionRowChunk: Identifiable {
         let id: String
@@ -38,9 +39,11 @@ struct ReactionsView: View {
 
     private func updateGridColumns(for width: CGFloat) {
         let available = max(320, width - 52)
-        let computed = max(3, min(7, Int((available + 18) / 186)))
-        if computed != gridColumnCount {
-            gridColumnCount = computed
+        let spacing: CGFloat = 16
+        let cardWidth = max(100, (available - spacing * CGFloat(gridColumnCount - 1)) / CGFloat(gridColumnCount))
+        let computedHeight = round(cardWidth * 1.5)
+        if abs(computedHeight - cardPosterHeight) >= 1 {
+            cardPosterHeight = computedHeight
         }
     }
 
@@ -102,15 +105,17 @@ struct ReactionsView: View {
                 .padding(.top, 90)
             } else {
                 let rowChunks = chunkReactions(items, columns: gridColumnCount)
+                let cardTotalHeight = cardPosterHeight + 63
                 ScrollView(.vertical, showsIndicators: true) {
-                    LazyVStack(spacing: 18) {
+                    LazyVStack(spacing: 16) {
                         ForEach(rowChunks) { chunk in
-                            HStack(alignment: .top, spacing: 18) {
+                            HStack(alignment: .top, spacing: 16) {
                                 ForEach(chunk.items) { entry in
                                     StoredReactionCardView(
                                         entry: entry,
                                         isLiked: selectedTab == .liked,
                                         userScore: entry.rezkaItem.flatMap { appState.userVotedScoresByTitleId[$0.id] },
+                                        posterHeight: cardPosterHeight,
                                         palette: palette,
                                         onOpen: {
                                             let openInBg = NSEvent.modifierFlags.contains(.command)
@@ -125,13 +130,13 @@ struct ReactionsView: View {
                                     )
                                     .equatable()
                                     .frame(maxWidth: .infinity)
-                                    .frame(height: 318)
+                                    .frame(height: cardTotalHeight)
                                 }
                                 if chunk.items.count < gridColumnCount {
                                     ForEach(0..<(gridColumnCount - chunk.items.count), id: \.self) { _ in
                                         Color.clear
                                             .frame(maxWidth: .infinity)
-                                            .frame(height: 318)
+                                            .frame(height: cardTotalHeight)
                                     }
                                 }
                             }
@@ -147,6 +152,9 @@ struct ReactionsView: View {
                     )
                 }
             }
+        }
+        .task {
+            appState.reconcileUnlinkedReactionsInBackground()
         }
         .background(
             GeometryReader { geo in
@@ -189,6 +197,7 @@ private struct StoredReactionCardView: View, Equatable {
     let entry: StoredReactionTitle
     let isLiked: Bool
     let userScore: Int?
+    let posterHeight: CGFloat
     let palette: ThemePalette
     let onOpen: () -> Void
     let onToggleLike: () -> Void
@@ -199,6 +208,7 @@ private struct StoredReactionCardView: View, Equatable {
             && lhs.entry.posterURL == rhs.entry.posterURL
             && lhs.isLiked == rhs.isLiked
             && lhs.userScore == rhs.userScore
+            && lhs.posterHeight == rhs.posterHeight
             && lhs.palette.isDark == rhs.palette.isDark
     }
 
@@ -257,7 +267,8 @@ private struct StoredReactionCardView: View, Equatable {
                 .padding(9)
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 255)
+            .frame(height: posterHeight)
+            .clipped()
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(entry.title)

@@ -43,6 +43,7 @@ struct MediaCardView: View, Equatable {
                     posterCardContent
                         .frame(maxWidth: .infinity)
                         .frame(height: fixedH)
+                        .clipped()
                 } else {
                     Color.clear
                         .aspectRatio(2.0 / 3.0, contentMode: .fit)

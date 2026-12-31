@@ -30,7 +30,7 @@ public final class TabManager: ObservableObject {
 
     public init(
         storageURL: URL? = TabManager.defaultStorageURL,
-        maxOpenTabs: Int = 6,
+        maxOpenTabs: Int = 10,
         maxClosedStackSize: Int = 25
     ) {
         self.storageURL = storageURL

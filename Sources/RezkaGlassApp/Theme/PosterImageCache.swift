@@ -346,10 +346,12 @@ private struct OptionalCornerClip: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if cornerRadius > 0 {
-            // Аппаратный CALayer.cornerRadius без offscreen alpha-mask pass (критично для 120Hz скролла)
-            content.cornerRadius(cornerRadius)
-        } else {
+            // Строгое обрезание по границам фрейма + аппаратный CALayer.cornerRadius без offscreen alpha-mask pass
             content
+                .clipped()
+                .cornerRadius(cornerRadius)
+        } else {
+            content.clipped()
         }
     }
 }

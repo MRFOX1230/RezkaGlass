@@ -11,36 +11,56 @@ struct TabStripView: View {
         HStack(spacing: 8) {
             Spacer().frame(width: 74)
 
-            HStack(spacing: 0) {
-                if !tabManager.tabs.isEmpty {
-                    let tabsNaturalWidth = CGFloat(tabManager.tabs.count) * 203 + 4
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 7) {
-                            ForEach(tabManager.tabs) { tab in
-                                TabPillView(
-                                    tab: tab,
-                                    isActive: tabManager.activeTabID == tab.id,
-                                    isDark: palette.isDark,
-                                    onSelect: { tabManager.selectTab(id: tab.id) },
-                                    onPin: { tabManager.togglePin(id: tab.id) },
-                                    onClose: { tabManager.closeTab(id: tab.id) }
-                                )
-                                .equatable()
-                            }
-                        }
-                        .padding(.vertical, 3)
-                    }
-                    .frame(maxWidth: tabsNaturalWidth, alignment: .leading)
-                }
+            GeometryReader { geo in
+                let tabs = tabManager.tabs
+                let rightGap: CGFloat = 16
+                let usableWidth = max(160, geo.size.width - rightGap)
+                let pinnedCount = tabs.filter(\.isPinned).count
+                let unpinnedCount = max(0, tabs.count - pinnedCount)
+                let spacing: CGFloat = 6
+                let totalSpacing = CGFloat(max(0, tabs.count - 1)) * spacing
+                let pinnedWidth: CGFloat = 128
+                let remainingForUnpinned = usableWidth - CGFloat(pinnedCount) * pinnedWidth - totalSpacing
+                let unpinnedWidth: CGFloat = unpinnedCount > 0
+                    ? min(210, max(112, floor(remainingForUnpinned / CGFloat(unpinnedCount))))
+                    : 210
+                let tabsNaturalWidth = CGFloat(pinnedCount) * pinnedWidth
+                    + CGFloat(unpinnedCount) * unpinnedWidth
+                    + totalSpacing + 4
+                let stripWidth = min(usableWidth, tabsNaturalWidth)
 
-                // Пустая область верхней панели справа от вкладок:
-                // перетаскивание двигает окно, а двойной клик разворачивает окно на весь экран / возвращает прежний размер.
-                TitlebarEmptySpaceView(onDoubleClick: {
-                    appState.toggleWindowZoom()
-                })
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ZStack(alignment: .leading) {
+                    // Пустая область верхней панели позади и справа от вкладок (до иконки темы):
+                    // перетаскивание двигает окно, а двойной клик разворачивает окно на весь экран / возвращает прежний размер.
+                    TitlebarEmptySpaceView(onDoubleClick: {
+                        appState.toggleWindowZoom()
+                    })
+                    .frame(width: geo.size.width, height: geo.size.height)
+
+                    if !tabs.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: spacing) {
+                                ForEach(tabs) { tab in
+                                    TabPillView(
+                                        tab: tab,
+                                        pillWidth: tab.isPinned ? pinnedWidth : unpinnedWidth,
+                                        isActive: tabManager.activeTabID == tab.id,
+                                        isDark: palette.isDark,
+                                        onSelect: { tabManager.selectTab(id: tab.id) },
+                                        onPin: { tabManager.togglePin(id: tab.id) },
+                                        onClose: { tabManager.closeTab(id: tab.id) }
+                                    )
+                                    .equatable()
+                                }
+                            }
+                            .padding(.vertical, 3)
+                        }
+                        .frame(width: stripWidth, height: geo.size.height, alignment: .leading)
+                    }
+                }
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             HStack(spacing: 8) {
                 if !tabManager.closedTabStack.isEmpty {
@@ -112,6 +132,7 @@ struct TabStripView: View {
 private struct TabPillView: View, Equatable {
     @Environment(\.themePalette) private var palette
     let tab: TabSession
+    let pillWidth: CGFloat
     let isActive: Bool
     let isDark: Bool
     let onSelect: () -> Void
@@ -122,6 +143,7 @@ private struct TabPillView: View, Equatable {
 
     static func == (lhs: TabPillView, rhs: TabPillView) -> Bool {
         lhs.tab.id == rhs.tab.id
+            && lhs.pillWidth == rhs.pillWidth
             && lhs.tab.title == rhs.tab.title
             && lhs.tab.posterURL == rhs.tab.posterURL
             && lhs.tab.season == rhs.tab.season
@@ -204,8 +226,8 @@ private struct TabPillView: View, Equatable {
                 .allowsHitTesting(isHovering || isActive)
             }
         }
-        .padding(.horizontal, 10)
-        .frame(width: tab.isPinned ? 132 : 196, height: 32, alignment: .leading)
+        .padding(.horizontal, 9)
+        .frame(width: pillWidth, height: 32, alignment: .leading)
         .background(
             ZStack(alignment: .bottomLeading) {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)

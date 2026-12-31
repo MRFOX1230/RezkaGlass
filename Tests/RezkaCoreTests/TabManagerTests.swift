@@ -60,23 +60,21 @@ struct TabManagerTests {
         #expect(reloaded.tabs.first(where: { $0.titleId == "100" })?.playbackTimestamp == 1432.5)
     }
 
-    @Test("Enforces maximum of 6 open tabs, preserving pinned tabs and moving evicted tab to closed stack")
-    func enforcesSixTabLimit() {
+    @Test("Enforces maximum of 10 open tabs, preserving pinned tabs and moving evicted tab to closed stack")
+    func enforcesTenTabLimit() {
         let manager = TabManager(storageURL: nil)
-        #expect(manager.maxOpenTabs == 6)
+        #expect(manager.maxOpenTabs == 10)
 
         let t1 = manager.open(item: sampleItem(id: "1", title: "Show 1"), activate: true)
         manager.togglePin(id: t1.id)
-        _ = manager.open(item: sampleItem(id: "2", title: "Show 2"), activate: false)
-        _ = manager.open(item: sampleItem(id: "3", title: "Show 3"), activate: false)
-        _ = manager.open(item: sampleItem(id: "4", title: "Show 4"), activate: false)
-        _ = manager.open(item: sampleItem(id: "5", title: "Show 5"), activate: false)
-        _ = manager.open(item: sampleItem(id: "6", title: "Show 6"), activate: false)
-        #expect(manager.tabs.count == 6)
+        for idx in 2...10 {
+            _ = manager.open(item: sampleItem(id: "\(idx)", title: "Show \(idx)"), activate: false)
+        }
+        #expect(manager.tabs.count == 10)
 
-        let t7 = manager.open(item: sampleItem(id: "7", title: "Show 7"), activate: true)
-        #expect(manager.tabs.count == 6)
-        #expect(manager.activeTabID == t7.id)
+        let t11 = manager.open(item: sampleItem(id: "11", title: "Show 11"), activate: true)
+        #expect(manager.tabs.count == 10)
+        #expect(manager.activeTabID == t11.id)
         #expect(manager.tabs.contains(where: { $0.id == t1.id }), "Pinned tab must not be evicted")
         #expect(manager.closedTabStack.count == 1, "Evicted tab should be restorable via Cmd+Shift+T")
     }

@@ -16,7 +16,8 @@ struct BookmarksFoldersView: View {
     @LocalState private var editorMode: FolderEditorMode?
     @LocalState private var folderNameDraft: String = ""
     @LocalState private var showDeleteConfirmation: Bool = false
-    @LocalState private var gridColumnCount: Int = 5
+    private let gridColumnCount: Int = 6
+    @LocalState private var cardPosterHeight: CGFloat = 240
 
     private struct BookmarkRowChunk: Identifiable {
         let id: String
@@ -39,9 +40,11 @@ struct BookmarksFoldersView: View {
 
     private func updateGridColumns(for width: CGFloat) {
         let available = max(320, width - 52)
-        let computed = max(3, min(7, Int((available + 18) / 192)))
-        if computed != gridColumnCount {
-            gridColumnCount = computed
+        let spacing: CGFloat = 16
+        let cardWidth = max(100, (available - spacing * CGFloat(gridColumnCount - 1)) / CGFloat(gridColumnCount))
+        let computedHeight = round(cardWidth * 1.5)
+        if abs(computedHeight - cardPosterHeight) >= 1 {
+            cardPosterHeight = computedHeight
         }
     }
 
@@ -216,11 +219,12 @@ struct BookmarksFoldersView: View {
                 .padding(.top, 80)
             } else {
                 let rowChunks = chunkBookmarks(appState.bookmarks, columns: gridColumnCount)
+                let cardTotalHeight = cardPosterHeight + 63
                 let _ = appState.titleReactionsVersion
                 ScrollView(.vertical, showsIndicators: true) {
-                    LazyVStack(spacing: 18) {
+                    LazyVStack(spacing: 16) {
                         ForEach(Array(rowChunks.enumerated()), id: \.element.id) { rowIndex, chunk in
-                            HStack(alignment: .top, spacing: 18) {
+                            HStack(alignment: .top, spacing: 16) {
                                 ForEach(chunk.items) { item in
                                     MediaCardView(
                                         item: item,
@@ -237,18 +241,18 @@ struct BookmarksFoldersView: View {
                                         isDisliked: appState.isTitleDisliked(item),
                                         onToggleLike: { appState.toggleLikeForTitle(item) },
                                         onToggleDislike: { appState.toggleDislikeForTitle(item) },
-                                        fixedPosterHeight: 266,
+                                        fixedPosterHeight: cardPosterHeight,
                                         enableContextMenu: true
                                     )
                                     .equatable()
                                     .frame(maxWidth: .infinity)
-                                    .frame(height: 329)
+                                    .frame(height: cardTotalHeight)
                                 }
                                 if chunk.items.count < gridColumnCount {
                                     ForEach(0..<(gridColumnCount - chunk.items.count), id: \.self) { _ in
                                         Color.clear
                                             .frame(maxWidth: .infinity)
-                                            .frame(height: 329)
+                                            .frame(height: cardTotalHeight)
                                     }
                                 }
                             }
@@ -262,21 +266,20 @@ struct BookmarksFoldersView: View {
                         if appState.isLoadingMoreBookmarks || appState.hasMoreBookmarkPages {
                             HStack(spacing: 10) {
                                 Spacer()
-                                if appState.isLoadingMoreBookmarks {
-                                    ProgressView().controlSize(.small)
-                                    Text("Загрузка закладок…")
-                                        .font(.system(size: 13.5))
-                                        .foregroundStyle(palette.secondaryText)
-                                } else {
-                                    Button("Загрузить ещё") {
-                                        Task { await appState.loadMoreBookmarks() }
-                                    }
-                                    .buttonStyle(.bordered)
-                                }
+                                ProgressView().controlSize(.small)
+                                Text("Загрузка закладок…")
+                                    .font(.system(size: 13.5))
+                                    .foregroundStyle(palette.secondaryText)
                                 Spacer()
                             }
                             .frame(height: 52)
                             .padding(.top, 6)
+                            .id("bookmarks-autoload-\(appState.bookmarks.count)")
+                            .onAppear {
+                                if appState.hasMoreBookmarkPages && !appState.isLoadingMoreBookmarks {
+                                    Task { await appState.loadMoreBookmarks() }
+                                }
+                            }
                         }
                     }
                     .padding(.horizontal, 26)

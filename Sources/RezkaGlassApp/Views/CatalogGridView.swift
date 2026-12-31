@@ -12,7 +12,8 @@ struct CatalogGridView: View {
     var isActive: Bool = true
 
     @LocalState private var isSearchFocused: Bool = false
-    @LocalState private var gridColumnCount: Int = 5
+    private let gridColumnCount: Int = 6
+    @LocalState private var cardPosterHeight: CGFloat = 240
     @LocalState private var recScrollResetToken: Int = 0
 
     private let years: [Int?] = [nil, 2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018]
@@ -191,14 +192,15 @@ struct CatalogGridView: View {
                         let foldersCount = appState.bookmarkFolders.count
                         let eagerCount = min(8, rowChunks.count)
 
-                        // Первые 8 рядов (до 40 карточек первой страницы) монтируются сразу в VStack без пересоздания при скролле
-                        VStack(spacing: 18) {
-                            ForEach(Array(rowChunks.prefix(eagerCount).enumerated()), id: \.element.id) { rowIndex, chunk in
+                        // Первые 8 рядов (до 48 карточек первой страницы) монтируются сразу в VStack без пересоздания при скролле
+                        VStack(spacing: 16) {
+                            ForEach(Array(rowChunks.prefix(eagerCount).enumerated()), id: \.element.id) { _, chunk in
                                 CatalogCardChunkRowView(
                                     isActive: isActive,
                                     chunkID: chunk.id,
                                     items: chunk.items,
                                     gridColumnCount: gridColumnCount,
+                                    posterHeight: cardPosterHeight,
                                     ratingsCount: ratingsCount,
                                     reactionsVersion: reactionsVersion,
                                     bookmarkFoldersCount: foldersCount,
@@ -206,17 +208,12 @@ struct CatalogGridView: View {
                                     appState: appState
                                 )
                                 .equatable()
-                                .onAppear {
-                                    if rowIndex >= max(0, rowChunks.count - 2) && appState.hasMoreCatalogPages && !appState.isLoadingMoreCatalog {
-                                        Task { await appState.loadMoreCatalogItems() }
-                                    }
-                                }
                             }
                         }
 
-                        // Дополнительные страницы бесконечной ленты (карточки 41+) — лениво с фиксированной высотой 329pt
+                        // Дополнительные страницы бесконечной ленты — лениво с точными 2:3 пропорциями постеров
                         if rowChunks.count > eagerCount {
-                            LazyVStack(spacing: 18) {
+                            LazyVStack(spacing: 16) {
                                 ForEach(Array(rowChunks.dropFirst(eagerCount).enumerated()), id: \.element.id) { offset, chunk in
                                     let rowIndex = eagerCount + offset
                                     CatalogCardChunkRowView(
@@ -224,6 +221,7 @@ struct CatalogGridView: View {
                                         chunkID: chunk.id,
                                         items: chunk.items,
                                         gridColumnCount: gridColumnCount,
+                                        posterHeight: cardPosterHeight,
                                         ratingsCount: ratingsCount,
                                         reactionsVersion: reactionsVersion,
                                         bookmarkFoldersCount: foldersCount,
@@ -238,27 +236,30 @@ struct CatalogGridView: View {
                                     }
                                 }
                             }
-                            .padding(.top, 18)
+                            .padding(.top, 16)
                         }
 
+                        // Автоподгрузка следующей страницы при достижении низа ScrollView (внутри LazyVStack,
+                        // чтобы onAppear срабатывал строго при реальной прокрутке до конца списка, без нажатия «Загрузить ещё»)
                         if appState.isLoadingMoreCatalog || appState.hasMoreCatalogPages {
-                            HStack(spacing: 10) {
-                                Spacer()
-                                if appState.isLoadingMoreCatalog {
+                            LazyVStack(spacing: 0) {
+                                HStack(spacing: 10) {
+                                    Spacer()
                                     ProgressView().controlSize(.small)
                                     Text("Загрузка следующих тайтлов…")
                                         .font(.system(size: 13.5, weight: .medium))
                                         .foregroundStyle(palette.secondaryText)
-                                } else {
-                                    Button("Загрузить ещё") {
+                                    Spacer()
+                                }
+                                .frame(height: 52)
+                                .padding(.top, 14)
+                                .id("catalog-autoload-\(items.count)")
+                                .onAppear {
+                                    if appState.hasMoreCatalogPages && !appState.isLoadingMoreCatalog {
                                         Task { await appState.loadMoreCatalogItems() }
                                     }
-                                    .buttonStyle(.bordered)
                                 }
-                                Spacer()
                             }
-                            .frame(height: 52)
-                            .padding(.top, 14)
                         }
                     }
                 }
@@ -291,9 +292,11 @@ struct CatalogGridView: View {
 
     private func updateGridColumns(for width: CGFloat) {
         let available = max(320, width - 52)
-        let computed = max(3, min(7, Int((available + 18) / 192)))
-        if computed != gridColumnCount {
-            gridColumnCount = computed
+        let spacing: CGFloat = 16
+        let cardWidth = max(100, (available - spacing * CGFloat(gridColumnCount - 1)) / CGFloat(gridColumnCount))
+        let computedHeight = round(cardWidth * 1.5)
+        if abs(computedHeight - cardPosterHeight) >= 1 {
+            cardPosterHeight = computedHeight
         }
     }
 
@@ -914,6 +917,7 @@ private struct CatalogCardChunkRowView: View, Equatable {
     let chunkID: String
     let items: [MediaItem]
     let gridColumnCount: Int
+    let posterHeight: CGFloat
     let ratingsCount: Int
     let reactionsVersion: Int
     let bookmarkFoldersCount: Int
@@ -927,6 +931,7 @@ private struct CatalogCardChunkRowView: View, Equatable {
         return lhs.isActive == rhs.isActive
             && lhs.chunkID == rhs.chunkID
             && lhs.gridColumnCount == rhs.gridColumnCount
+            && lhs.posterHeight == rhs.posterHeight
             && lhs.items.count == rhs.items.count
             && lhs.ratingsCount == rhs.ratingsCount
             && lhs.reactionsVersion == rhs.reactionsVersion
@@ -935,7 +940,8 @@ private struct CatalogCardChunkRowView: View, Equatable {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 18) {
+        let cardTotalHeight = posterHeight + 63
+        HStack(alignment: .top, spacing: 16) {
             ForEach(items) { item in
                 MediaCardView(
                     item: item,
@@ -950,17 +956,17 @@ private struct CatalogCardChunkRowView: View, Equatable {
                     isDisliked: appState.isTitleDisliked(item),
                     onToggleLike: { appState.toggleLikeForTitle(item) },
                     onToggleDislike: { appState.toggleDislikeForTitle(item) },
-                    fixedPosterHeight: 266
+                    fixedPosterHeight: posterHeight
                 )
                 .equatable()
                 .frame(maxWidth: .infinity)
-                .frame(height: 329)
+                .frame(height: cardTotalHeight)
             }
             if items.count < gridColumnCount {
                 ForEach(0..<(gridColumnCount - items.count), id: \.self) { _ in
                     Color.clear
                         .frame(maxWidth: .infinity)
-                        .frame(height: 329)
+                        .frame(height: cardTotalHeight)
                 }
             }
         }
