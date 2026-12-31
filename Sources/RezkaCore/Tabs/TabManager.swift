@@ -6,7 +6,20 @@ import Combine
 /// Switching tabs updates `activeTabID` in microseconds (<50ms UI rehydration).
 @MainActor
 public final class TabManager: ObservableObject {
-    @Published public private(set) var tabs: [TabSession] = []
+    public let tabsChangedPublisher = PassthroughSubject<[TabSession], Never>()
+    public private(set) var tabs: [TabSession] = [] {
+        willSet {
+            if !suppressTabsPublish {
+                objectWillChange.send()
+            }
+        }
+        didSet {
+            if !suppressTabsPublish {
+                tabsChangedPublisher.send(tabs)
+            }
+        }
+    }
+    private var suppressTabsPublish: Bool = false
     @Published public var activeTabID: UUID?
     @Published public private(set) var closedTabStack: [TabSession] = []
 
@@ -160,25 +173,33 @@ public final class TabManager: ObservableObject {
         persistToDisk: Bool = true
     ) {
         guard let idx = tabs.firstIndex(where: { $0.id == tabID }) else { return }
-        tabs[idx].playbackTimestamp = max(0, timestamp)
-        if let duration, duration > 0 {
-            tabs[idx].duration = duration
-        }
-        if let dubbingId {
-            tabs[idx].selectedDubbingId = dubbingId
-        }
-        if let dubbingName {
-            tabs[idx].selectedDubbingName = dubbingName
-        }
-        if let quality {
-            tabs[idx].selectedQuality = quality
-        }
-        if let season {
-            tabs[idx].season = season
-        }
-        if let episode {
-            tabs[idx].episode = episode
-        }
+        let old = tabs[idx]
+        let clampedTime = max(0, timestamp)
+        let newDuration = (duration != nil && duration! > 0) ? duration! : old.duration
+        let newDubId = dubbingId ?? old.selectedDubbingId
+        let newDubName = dubbingName ?? old.selectedDubbingName
+        let newQuality = quality ?? old.selectedQuality
+        let newSeason = season ?? old.season
+        let newEpisode = episode ?? old.episode
+
+        // Тики воспроизведения меняют только playbackTimestamp/duration — не перерисовываем всё дерево UI
+        // (TabStrip, Sidebar, MainShell, TitleDetail), если видимые поля вкладки не изменились!
+        let visibleChanged = (newDubId != old.selectedDubbingId)
+            || (newDubName != old.selectedDubbingName)
+            || (newQuality != old.selectedQuality)
+            || (newSeason != old.season)
+            || (newEpisode != old.episode)
+            || ((old.playbackTimestamp <= 15) != (clampedTime <= 15))
+
+        suppressTabsPublish = !visibleChanged
+        tabs[idx].playbackTimestamp = clampedTime
+        tabs[idx].duration = newDuration
+        tabs[idx].selectedDubbingId = newDubId
+        tabs[idx].selectedDubbingName = newDubName
+        tabs[idx].selectedQuality = newQuality
+        tabs[idx].season = newSeason
+        tabs[idx].episode = newEpisode
+        suppressTabsPublish = false
         if persistToDisk {
             save()
         }

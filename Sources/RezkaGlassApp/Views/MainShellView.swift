@@ -311,11 +311,12 @@ struct MainShellView: View {
                     HStack(spacing: 0) {
                         SidebarView()
 
+                        let canvasBG = palette.isDark
+                            ? Color(red: 0.055, green: 0.06, blue: 0.075)
+                            : Color(red: 0.955, green: 0.962, blue: 0.976)
+
                         ZStack {
-                            (palette.isDark
-                                ? Color(red: 0.055, green: 0.06, blue: 0.075)
-                                : Color(red: 0.955, green: 0.962, blue: 0.976))
-                                .ignoresSafeArea()
+                            canvasBG.ignoresSafeArea()
 
                             // Главную (CatalogGridView с полками и сеткой) держим прогретой в иерархии,
                             // чтобы возврат на Главную из вкладок/разделов был мгновенным (<1 кадра) без пересоздания NSTableView.
@@ -332,6 +333,7 @@ struct MainShellView: View {
 
                             if tabManager.activeTabID != nil {
                                 TitleDetailPlayerView()
+                                    .background(canvasBG)
                                     .zIndex(2)
                             } else if appState.selectedSection != .home {
                                 Group {
@@ -352,6 +354,7 @@ struct MainShellView: View {
                                         SettingsView()
                                     }
                                 }
+                                .background(canvasBG)
                                 .zIndex(2)
                             }
                         }

@@ -409,7 +409,7 @@ public final class AppState: ObservableObject {
             }
             .store(in: &cancellables)
 
-        tabManager.$tabs
+        tabManager.tabsChangedPublisher
             .sink { [weak self] currentTabs in
                 guard let self, let loadedID = self.loadedPlayerTabID else { return }
                 // Если вкладку, которая сейчас играет/загружена в плеере, закрыли — останавливаем плеер

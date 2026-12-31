@@ -201,6 +201,16 @@ public struct LiquidGlassSurface: ViewModifier {
 }
 
 public extension View {
+    func playerCinemaPopoverSurface() -> some View {
+        let cinemaBG = Color(red: 0.085, green: 0.095, blue: 0.125)
+        return self
+            .foregroundStyle(.white)
+            .background(cinemaBG)
+            .presentationBackground(cinemaBG)
+            .environment(\.colorScheme, .dark)
+            .preferredColorScheme(.dark)
+    }
+
     func liquidGlass(
         cornerRadius: CGFloat = 14,
         material: NSVisualEffectView.Material = .hudWindow,
@@ -375,11 +385,19 @@ private final class VerticalScrollForwarder {
                 guard abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) else { return event }
                 guard let win = event.window else { return event }
                 let loc = event.locationInWindow
+                // КРИТИЧНО: проверяем реальный верхний видимый view под курсором через hitTest —
+                // скрытый под ZStack слой (например, прогретая Главная под вкладкой/Историей)
+                // НИКОГДА не сможет перехватить вертикальную прокрутку активной страницы!
+                guard let hitView = win.contentView?.hitTest(loc) else { return event }
                 for entry in self.entries.values {
                     guard let hsv = entry.horizontalSV,
                           let psv = entry.parentVerticalSV,
                           hsv.window === win,
-                          !hsv.isHiddenOrHasHiddenAncestor else { continue }
+                          !hsv.isHiddenOrHasHiddenAncestor,
+                          !psv.isHiddenOrHasHiddenAncestor,
+                          Self.isEffectivelyVisible(hsv),
+                          Self.isEffectivelyVisible(psv),
+                          hitView.isDescendant(of: hsv) else { continue }
                     let pt = hsv.convert(loc, from: nil)
                     if hsv.bounds.contains(pt) {
                         psv.scrollWheel(with: event)
@@ -389,6 +407,16 @@ private final class VerticalScrollForwarder {
                 return event
             }
         }
+    }
+
+    private static func isEffectivelyVisible(_ view: NSView) -> Bool {
+        var cur: NSView? = view
+        while let v = cur {
+            if v.isHidden || v.alphaValue <= 0.01 { return false }
+            if let layer = v.layer, layer.isHidden || layer.opacity <= 0.01 { return false }
+            cur = v.superview
+        }
+        return true
     }
 
     func unregister(horizontal: NSScrollView) {

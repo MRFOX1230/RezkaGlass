@@ -81,12 +81,12 @@ struct EnhancementRackPopover: View {
                         } label: {
                             Text(shortInterpolationLabel(mode))
                                 .font(.system(size: 12, weight: isSelected ? .bold : .medium, design: .rounded))
-                                .foregroundStyle(isSelected ? .black : .primary)
+                                .foregroundStyle(isSelected ? .black : .white.opacity(0.92))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 6.5)
                                 .background(
                                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(isSelected ? Color.cyan : Color.secondary.opacity(0.15))
+                                        .fill(isSelected ? Color.cyan : Color.white.opacity(0.10))
                                 )
                         }
                         .buttonStyle(.plain)

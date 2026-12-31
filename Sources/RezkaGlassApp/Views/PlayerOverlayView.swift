@@ -660,6 +660,7 @@ struct PlayerOverlayView: View {
                         }
                         .padding(14)
                         .frame(width: 290)
+                        .playerCinemaPopoverSurface()
                     }
 
                     // Качество
@@ -732,6 +733,7 @@ struct PlayerOverlayView: View {
                         }
                         .padding(14)
                         .frame(width: 260)
+                        .playerCinemaPopoverSurface()
                     }
 
                     // Улучшение видео (Апскейл + Нейросеть)
@@ -751,6 +753,7 @@ struct PlayerOverlayView: View {
                         EnhancementRackPopover()
                             .environmentObject(appState)
                             .environmentObject(player)
+                            .playerCinemaPopoverSurface()
                     }
 
                     // Единое меню настроек: Скорость · Субтитры · Перемотка · PiP · Статистика
@@ -782,6 +785,7 @@ struct PlayerOverlayView: View {
                     .help("Скорость, субтитры и параметры плеера")
                     .popover(isPresented: $showBufferPopover) {
                         unifiedPlayerSettingsPopover
+                            .playerCinemaPopoverSurface()
                     }
 
                     // Картинка в картинке (PiP)

@@ -252,10 +252,14 @@ public final class PosterImageCache: @unchecked Sendable {
 /// Сверхлёгкий постер `2:3` без `@Environment` и без `.task` на закэшированных карточках:
 /// - Если постер уже в RAM (`memoryCache`) — синхронный показ на 1-м кадре, 0 аллокаций `Task` при 120Hz скролле.
 /// - Загрузка с диска/сети запускается только при отсутствии в памяти.
-public struct CachedPosterView: View {
+public struct CachedPosterView: View, Equatable {
     public let url: URL?
     public let title: String
     public var cornerRadius: CGFloat = 13
+
+    public static func == (lhs: CachedPosterView, rhs: CachedPosterView) -> Bool {
+        lhs.url == rhs.url && lhs.cornerRadius == rhs.cornerRadius
+    }
 
     @LocalState private var image: NSImage?
     @LocalState private var loadedURL: URL?
