@@ -9,6 +9,7 @@ struct CatalogGridView: View {
     let items: [MediaItem]
     let showFilters: Bool
     let isHomeMode: Bool
+    var isActive: Bool = true
 
     @LocalState private var isSearchFocused: Bool = false
     @LocalState private var gridColumnCount: Int = 5
@@ -123,21 +124,41 @@ struct CatalogGridView: View {
                 }
 
                 if isHomeMode && !appState.newestItems.isEmpty && appState.searchQuery.isEmpty && appState.filter.contentType == nil {
-                    horizontalShelf(title: "Новинки", items: appState.newestItems)
-                        .padding(.bottom, 28)
-                        .frame(height: 386, alignment: .top)
-                        .listRowInsets(EdgeInsets(top: 0, leading: 26, bottom: 0, trailing: 26))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
+                    CatalogHorizontalShelfView(
+                        isActive: isActive,
+                        title: "Новинки",
+                        items: appState.newestItems,
+                        ratingsCount: appState.ratingsByTitleId.count,
+                        reactionsVersion: appState.titleReactionsVersion,
+                        bookmarkFoldersCount: appState.bookmarkFolders.count,
+                        palette: palette,
+                        appState: appState
+                    )
+                    .equatable()
+                    .padding(.bottom, 28)
+                    .frame(height: 386, alignment: .top)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 26, bottom: 0, trailing: 26))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
                 }
 
                 if isHomeMode && !appState.upcomingItems.isEmpty && appState.searchQuery.isEmpty && appState.filter.contentType == nil {
-                    horizontalShelf(title: "Анонсы", items: appState.upcomingItems)
-                        .padding(.bottom, 28)
-                        .frame(height: 386, alignment: .top)
-                        .listRowInsets(EdgeInsets(top: 0, leading: 26, bottom: 0, trailing: 26))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
+                    CatalogHorizontalShelfView(
+                        isActive: isActive,
+                        title: "Анонсы",
+                        items: appState.upcomingItems,
+                        ratingsCount: appState.ratingsByTitleId.count,
+                        reactionsVersion: appState.titleReactionsVersion,
+                        bookmarkFoldersCount: appState.bookmarkFolders.count,
+                        palette: palette,
+                        appState: appState
+                    )
+                    .equatable()
+                    .padding(.bottom, 28)
+                    .frame(height: 386, alignment: .top)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 26, bottom: 0, trailing: 26))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
                 }
 
                 if appState.isLoadingCatalog && items.isEmpty {
@@ -182,24 +203,20 @@ struct CatalogGridView: View {
                             .listRowBackground(Color.clear)
                     }
 
-                    let _ = appState.titleReactionsVersion
+                    let reactionsVersion = appState.titleReactionsVersion
+                    let ratingsCount = appState.ratingsByTitleId.count
+                    let foldersCount = appState.bookmarkFolders.count
                     ForEach(Array(rowChunks.enumerated()), id: \.element.id) { rowIndex, chunk in
                         CatalogCardChunkRowView(
+                            isActive: isActive,
                             chunkID: chunk.id,
                             items: chunk.items,
                             gridColumnCount: gridColumnCount,
-                            ratingsSnapshot: chunk.items.map { appState.ratingsByTitleId[$0.id] ?? $0.embeddedRatings },
-                            likedFlags: chunk.items.map { appState.isTitleLiked($0) },
-                            dislikedFlags: chunk.items.map { appState.isTitleDisliked($0) },
-                            bookmarkFoldersCount: appState.bookmarkFolders.count,
+                            ratingsCount: ratingsCount,
+                            reactionsVersion: reactionsVersion,
+                            bookmarkFoldersCount: foldersCount,
                             palette: palette,
-                            onOpen: { item in appState.openInTab(item, activate: true) },
-                            onOpenNewTab: { item in appState.openInTab(item, activate: false) },
-                            onQuickPreview: { item in appState.presentQuickPreview(for: item) },
-                            bookmarkFolders: appState.bookmarkFolders,
-                            onAddToFolder: { item, folder in appState.addCardItemToBookmarkFolder(item, folder: folder) },
-                            onToggleLike: { item in appState.toggleLikeForTitle(item) },
-                            onToggleDislike: { item in appState.toggleDislikeForTitle(item) }
+                            appState: appState
                         )
                         .equatable()
                         .listRowInsets(EdgeInsets(top: 9, leading: 26, bottom: 9, trailing: 26))
@@ -335,6 +352,7 @@ struct CatalogGridView: View {
                             .padding(.horizontal, 13)
                             .padding(.vertical, 8)
                             .background(Color(red: 0.96, green: 0.77, blue: 0.09), in: Capsule())
+                            .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
                         .help("Пройти проверку IMDb один раз, чтобы рекомендации загружались не только с AniList, но и с IMDb")
@@ -360,6 +378,7 @@ struct CatalogGridView: View {
                         .padding(.vertical, 8)
                         .background(palette.subtleFill, in: Capsule())
                         .overlay(Capsule().strokeBorder(palette.border, lineWidth: 0.8))
+                        .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                     .disabled(appState.isLoadingPersonalizedRecommendations)
@@ -367,7 +386,7 @@ struct CatalogGridView: View {
                 }
 
                 if appState.isLoadingPersonalizedRecommendations && appState.personalizedRecommendations.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
+                    PassthroughHorizontalScrollView {
                         HStack(spacing: 16) {
                             ForEach(0..<7, id: \.self) { idx in
                                 VStack(alignment: .leading, spacing: 8) {
@@ -412,7 +431,7 @@ struct CatalogGridView: View {
                         }
                     }
                 } else {
-                    ScrollView(.horizontal, showsIndicators: false) {
+                    PassthroughHorizontalScrollView {
                         HStack(spacing: 16) {
                             ForEach(0..<7, id: \.self) { idx in
                                 VStack(alignment: .leading, spacing: 8) {
@@ -529,6 +548,7 @@ struct CatalogGridView: View {
                             .overlay(
                                 Capsule().strokeBorder(Color.white.opacity(0.36), lineWidth: 0.8)
                             )
+                            .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
 
@@ -547,6 +567,7 @@ struct CatalogGridView: View {
                             .overlay(
                                 Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
                             )
+                            .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
                     }
@@ -627,6 +648,7 @@ struct CatalogGridView: View {
                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                                     .strokeBorder(palette.border, lineWidth: 0.7)
                             )
+                            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .contextMenu {
@@ -729,6 +751,8 @@ struct CatalogGridView: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(palette.mutedText)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
             }
@@ -762,7 +786,10 @@ struct CatalogGridView: View {
                             Spacer()
                             RatingBadgesView(ratings: suggestion.embeddedRatings, compact: true)
                         }
-                        .padding(.vertical, 5)
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -772,25 +799,33 @@ struct CatalogGridView: View {
                         .font(.system(size: 11.5, weight: .bold))
                         .foregroundStyle(palette.mutedText)
                     Spacer()
-                    Button("Очистить") {
+                    Button {
                         appState.clearSearchHistory()
+                    } label: {
+                        Text("Очистить")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(palette.accent)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(palette.accent)
                 }
                 HStack(spacing: 8) {
                     ForEach(appState.searchHistory.prefix(6), id: \.self) { query in
-                        Button(query) {
+                        Button {
                             isSearchFocused = false
                             appState.scheduleSearch(query)
+                        } label: {
+                            Text(query)
+                                .font(.system(size: 13))
+                                .foregroundStyle(palette.primaryText)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 5)
+                                .background(palette.subtleFill, in: Capsule())
+                                .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
-                        .font(.system(size: 13))
-                        .foregroundStyle(palette.primaryText)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 5)
-                        .background(palette.subtleFill, in: Capsule())
                     }
                 }
             }
@@ -800,50 +835,105 @@ struct CatalogGridView: View {
     }
 }
 
+private struct CatalogHorizontalShelfView: View, Equatable {
+    let isActive: Bool
+    let title: String
+    let items: [MediaItem]
+    let ratingsCount: Int
+    let reactionsVersion: Int
+    let bookmarkFoldersCount: Int
+    let palette: ThemePalette
+    let appState: AppState
+
+    static func == (lhs: CatalogHorizontalShelfView, rhs: CatalogHorizontalShelfView) -> Bool {
+        if !lhs.isActive && !rhs.isActive && lhs.palette.isDark == rhs.palette.isDark {
+            return true
+        }
+        return lhs.isActive == rhs.isActive
+            && lhs.title == rhs.title
+            && lhs.items.count == rhs.items.count
+            && lhs.items.first?.id == rhs.items.first?.id
+            && lhs.ratingsCount == rhs.ratingsCount
+            && lhs.reactionsVersion == rhs.reactionsVersion
+            && lhs.bookmarkFoldersCount == rhs.bookmarkFoldersCount
+            && lhs.palette.isDark == rhs.palette.isDark
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(title)
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(palette.primaryText)
+            HorizontalArrowCarousel(arrowVerticalOffset: -30) {
+                LazyHStack(alignment: .top, spacing: 18) {
+                    ForEach(items) { item in
+                        MediaCardView(
+                            item: item,
+                            ratings: appState.ratingsByTitleId[item.id] ?? item.embeddedRatings,
+                            onOpen: { appState.openInTab(item, activate: true) },
+                            onOpenNewTab: { appState.openInTab(item, activate: false) },
+                            palette: palette,
+                            onQuickPreview: { appState.presentQuickPreview(for: item) },
+                            bookmarkFolders: appState.bookmarkFolders,
+                            onAddToFolder: { folder in appState.addCardItemToBookmarkFolder(item, folder: folder) },
+                            isLiked: appState.isTitleLiked(item),
+                            isDisliked: appState.isTitleDisliked(item),
+                            onToggleLike: { appState.toggleLikeForTitle(item) },
+                            onToggleDislike: { appState.toggleDislikeForTitle(item) },
+                            fixedPosterHeight: 252
+                        )
+                        .equatable()
+                        .frame(width: 168)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .frame(height: 318)
+        }
+    }
+}
+
 private struct CatalogCardChunkRowView: View, Equatable {
+    let isActive: Bool
     let chunkID: String
     let items: [MediaItem]
     let gridColumnCount: Int
-    let ratingsSnapshot: [RatingPair?]
-    let likedFlags: [Bool]
-    let dislikedFlags: [Bool]
+    let ratingsCount: Int
+    let reactionsVersion: Int
     let bookmarkFoldersCount: Int
     let palette: ThemePalette
-    let onOpen: (MediaItem) -> Void
-    let onOpenNewTab: (MediaItem) -> Void
-    let onQuickPreview: (MediaItem) -> Void
-    let bookmarkFolders: [BookmarkFolder]
-    let onAddToFolder: (MediaItem, BookmarkFolder) -> Void
-    let onToggleLike: (MediaItem) -> Void
-    let onToggleDislike: (MediaItem) -> Void
+    let appState: AppState
 
     static func == (lhs: CatalogCardChunkRowView, rhs: CatalogCardChunkRowView) -> Bool {
-        lhs.chunkID == rhs.chunkID
+        if !lhs.isActive && !rhs.isActive && lhs.palette.isDark == rhs.palette.isDark {
+            return true
+        }
+        return lhs.isActive == rhs.isActive
+            && lhs.chunkID == rhs.chunkID
             && lhs.gridColumnCount == rhs.gridColumnCount
             && lhs.items.count == rhs.items.count
-            && lhs.ratingsSnapshot == rhs.ratingsSnapshot
-            && lhs.likedFlags == rhs.likedFlags
-            && lhs.dislikedFlags == rhs.dislikedFlags
+            && lhs.ratingsCount == rhs.ratingsCount
+            && lhs.reactionsVersion == rhs.reactionsVersion
             && lhs.bookmarkFoldersCount == rhs.bookmarkFoldersCount
             && lhs.palette.isDark == rhs.palette.isDark
     }
 
     var body: some View {
         HStack(alignment: .top, spacing: 18) {
-            ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+            ForEach(items) { item in
                 MediaCardView(
                     item: item,
-                    ratings: idx < ratingsSnapshot.count ? ratingsSnapshot[idx] : item.embeddedRatings,
-                    onOpen: { onOpen(item) },
-                    onOpenNewTab: { onOpenNewTab(item) },
+                    ratings: appState.ratingsByTitleId[item.id] ?? item.embeddedRatings,
+                    onOpen: { appState.openInTab(item, activate: true) },
+                    onOpenNewTab: { appState.openInTab(item, activate: false) },
                     palette: palette,
-                    onQuickPreview: { onQuickPreview(item) },
-                    bookmarkFolders: bookmarkFolders,
-                    onAddToFolder: { folder in onAddToFolder(item, folder) },
-                    isLiked: idx < likedFlags.count ? likedFlags[idx] : false,
-                    isDisliked: idx < dislikedFlags.count ? dislikedFlags[idx] : false,
-                    onToggleLike: { onToggleLike(item) },
-                    onToggleDislike: { onToggleDislike(item) },
+                    onQuickPreview: { appState.presentQuickPreview(for: item) },
+                    bookmarkFolders: appState.bookmarkFolders,
+                    onAddToFolder: { folder in appState.addCardItemToBookmarkFolder(item, folder: folder) },
+                    isLiked: appState.isTitleLiked(item),
+                    isDisliked: appState.isTitleDisliked(item),
+                    onToggleLike: { appState.toggleLikeForTitle(item) },
+                    onToggleDislike: { appState.toggleDislikeForTitle(item) },
                     fixedPosterHeight: 266
                 )
                 .equatable()
@@ -914,6 +1004,7 @@ private struct PersonalizedRecommendationCardView: View, Equatable {
                                     .foregroundStyle(.green)
                                     .frame(width: 26, height: 26)
                                     .background(Color.black.opacity(0.72), in: Circle())
+                                    .contentShape(Circle())
                             }
                             .buttonStyle(.plain)
                             .help("Нравится — учтём в будущих рекомендациях")
@@ -924,6 +1015,7 @@ private struct PersonalizedRecommendationCardView: View, Equatable {
                                     .foregroundStyle(.red.opacity(0.92))
                                     .frame(width: 26, height: 26)
                                     .background(Color.black.opacity(0.72), in: Circle())
+                                    .contentShape(Circle())
                             }
                             .buttonStyle(.plain)
                             .help("Не интересно — скроем навсегда и понизим похожие")

@@ -174,6 +174,7 @@ struct ReactionsView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .background(isSelected ? activeColor.opacity(0.82) : Color.clear, in: Capsule())
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -228,6 +229,7 @@ private struct StoredReactionCardView: View, Equatable {
                                     .frame(width: 24, height: 24)
                                     .background(isLiked ? Color.green.opacity(0.28) : Color.black.opacity(0.64), in: Circle())
                                     .overlay(Circle().strokeBorder(isLiked ? Color.green.opacity(0.65) : Color.white.opacity(0.20), lineWidth: 0.7))
+                                    .contentShape(Circle())
                             }
                             .buttonStyle(.plain)
                             .help(isLiked ? "Убрать из «Нравится»" : "Перенести в «Нравится»")
@@ -239,6 +241,7 @@ private struct StoredReactionCardView: View, Equatable {
                                     .frame(width: 24, height: 24)
                                     .background(!isLiked ? Color.red.opacity(0.28) : Color.black.opacity(0.64), in: Circle())
                                     .overlay(Circle().strokeBorder(!isLiked ? Color.red.opacity(0.65) : Color.white.opacity(0.20), lineWidth: 0.7))
+                                    .contentShape(Circle())
                             }
                             .buttonStyle(.plain)
                             .help(!isLiked ? "Убрать из «Не моё»" : "Перенести в «Не моё»")

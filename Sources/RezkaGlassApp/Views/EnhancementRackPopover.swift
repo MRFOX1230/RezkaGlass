@@ -50,6 +50,7 @@ struct EnhancementRackPopover: View {
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .fill(selected ? Color.cyan.opacity(0.16) : Color.white.opacity(0.04))
                         )
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
@@ -88,6 +89,7 @@ struct EnhancementRackPopover: View {
                                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                                         .fill(isSelected ? Color.cyan : Color.white.opacity(0.10))
                                 )
+                                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }

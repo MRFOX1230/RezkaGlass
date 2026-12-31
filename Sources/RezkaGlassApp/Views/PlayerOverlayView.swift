@@ -23,18 +23,6 @@ struct PlayerOverlayView: View {
     @LocalState private var showBufferPopover = false
     @LocalState private var showEpisodesDrawer = false
     @LocalState private var drawerSeasonNumber: Int?
-    @LocalState private var dismissedSkipSegmentIDs: Set<String> = []
-    @LocalState private var visibleSkipSegmentID: String?
-    @LocalState private var skipAutoHideTask: Task<Void, Never>?
-    @LocalState private var isScrubbing = false
-    @LocalState private var scrubTime: Double = 0
-    @LocalState private var hoverTimePreview: Double?
-    @LocalState private var hoverFraction: CGFloat = 0
-    @LocalState private var hoverPreviewImage: NSImage?
-    @LocalState private var hoverPreviewBucket: Int = -1
-    @LocalState private var hoverPreviewTask: Task<Void, Never>?
-    @LocalState private var isTimelineHovered = false
-    @LocalState private var showRemainingTime = false
 
     private let speeds: [Double] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
 
@@ -65,74 +53,13 @@ struct PlayerOverlayView: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.94)))
             }
 
-            if let activeSkip = currentSkipSegment, visibleSkipSegmentID == activeSkip.id {
-                VStack {
-                    Spacer()
-                    HStack {
-                        Spacer()
-                        HStack(spacing: 0) {
-                            Button {
-                                onInteraction()
-                                dismissedSkipSegmentIDs.insert(activeSkip.id)
-                                visibleSkipSegmentID = nil
-                                skipAutoHideTask?.cancel()
-                                let isEndingNearEnd = (activeSkip.kind == .credits
-                                    && player.duration > 0
-                                    && activeSkip.endSeconds >= player.duration - 15
-                                    && appState.nextEpisodeForActiveTab() != nil)
-                                if isEndingNearEnd {
-                                    appState.selectNextEpisode()
-                                } else {
-                                    player.seek(to: activeSkip.endSeconds)
-                                }
-                            } label: {
-                                HStack(spacing: 8) {
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(skipButtonLabel(for: activeSkip))
-                                            .font(.system(size: 13.5, weight: .bold))
-                                        Text("→ \(formatTime(activeSkip.endSeconds))")
-                                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                            .foregroundStyle(.cyan)
-                                    }
-                                    Image(systemName: "forward.end.fill")
-                                        .font(.system(size: 13, weight: .bold))
-                                }
-                                .foregroundStyle(.white)
-                                .padding(.leading, 15)
-                                .padding(.trailing, 11)
-                                .padding(.vertical, 9)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-
-                            Divider()
-                                .frame(height: 22)
-                                .background(Color.white.opacity(0.2))
-
-                            Button {
-                                onInteraction()
-                                dismissedSkipSegmentIDs.insert(activeSkip.id)
-                                visibleSkipSegmentID = nil
-                                skipAutoHideTask?.cancel()
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundStyle(.white.opacity(0.72))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 10)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .help("Скрыть подсказку")
-                        }
-                        .liquidGlass(cornerRadius: 13, material: .hudWindow, tintOpacity: 0.16, forceDarkCinema: true)
-                        .padding(.trailing, 22)
-                        .padding(.bottom, showEpisodesDrawer ? 248 : 116)
-                    }
-                }
-                .zIndex(20)
-                .transition(.move(edge: .trailing).combined(with: .opacity))
-            }
+            // Изолированный оверлей пропуска опенинга/эндинга (чтобы тики currentTime не перерисовывали весь HUD)
+            PlayerSkipSegmentBanner(
+                detail: detail,
+                showEpisodesDrawer: showEpisodesDrawer,
+                onInteraction: onInteraction
+            )
+            .zIndex(20)
 
             if let countdown = appState.nextEpisodeCountdown, let next = appState.nextEpisodeCandidate {
                 VStack {
@@ -183,24 +110,9 @@ struct PlayerOverlayView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            // Центральная кнопка запуска (поскольку при открытии страницы автозапуск отключён)
+            // Центральная кнопка запуска (изолирована от тиков currentTime)
             if !player.isPlaying && appState.streamDiagnosis == nil && player.lastStreamError == nil && player.isLibMPVAvailable {
-                Button {
-                    onInteraction()
-                    player.setPaused(false)
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 20, weight: .bold))
-                        Text(player.currentTime > 5 ? "Продолжить просмотр" : "Смотреть")
-                            .font(.system(size: 16, weight: .bold))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 26)
-                    .padding(.vertical, 14)
-                    .liquidGlass(cornerRadius: 28, material: .hudWindow, tintOpacity: 0.16, forceDarkCinema: true)
-                }
-                .buttonStyle(.plain)
+                PlayerCenterPlayButton(onInteraction: onInteraction)
             }
 
             if !player.isHoldSpeedActive && (isHUDVisible || showEpisodesDrawer || showDubbingPopover || showQualityPopover || showSpeedPopover || showEnhancementPopover || showSubtitlePopover || showBufferPopover || !player.isPlaying) {
@@ -223,86 +135,11 @@ struct PlayerOverlayView: View {
         .animation(.easeOut(duration: 0.22), value: isHUDVisible)
         .animation(.easeOut(duration: 0.16), value: player.isHoldSpeedActive)
         .animation(.easeOut(duration: 0.22), value: showEpisodesDrawer)
-        .animation(.easeOut(duration: 0.16), value: player.isHoldSpeedActive)
         .animation(.easeInOut(duration: 0.22), value: player.governorToastMessage)
         .onChange(of: detail.item.id) { _, _ in
             showEpisodesDrawer = false
             drawerSeasonNumber = nil
-            dismissedSkipSegmentIDs.removeAll()
-            visibleSkipSegmentID = nil
-            skipAutoHideTask?.cancel()
         }
-        .onChange(of: player.currentStreamURL) { _, _ in
-            dismissedSkipSegmentIDs.removeAll()
-            visibleSkipSegmentID = nil
-            skipAutoHideTask?.cancel()
-            hoverPreviewTask?.cancel()
-            hoverPreviewImage = nil
-            hoverPreviewBucket = -1
-        }
-        .onChange(of: currentSkipSegment?.id, initial: true) { _, newSegID in
-            skipAutoHideTask?.cancel()
-            guard let newSegID else {
-                visibleSkipSegmentID = nil
-                return
-            }
-            // Показываем кнопку пропуска строго при входе в интервал опенинга/эндинга на 10 секунд (во время воспроизведения)
-            visibleSkipSegmentID = newSegID
-            if player.isPlaying {
-                scheduleSkipButtonAutoHide(for: newSegID)
-            }
-        }
-        .onChange(of: player.isPlaying) { _, playing in
-            guard let segID = currentSkipSegment?.id else { return }
-            if playing {
-                if visibleSkipSegmentID == nil && !dismissedSkipSegmentIDs.contains(segID) {
-                    visibleSkipSegmentID = segID
-                }
-                if visibleSkipSegmentID == segID {
-                    scheduleSkipButtonAutoHide(for: segID)
-                }
-            } else {
-                skipAutoHideTask?.cancel()
-            }
-        }
-    }
-
-    private func scheduleSkipButtonAutoHide(for segmentID: String) {
-        skipAutoHideTask?.cancel()
-        skipAutoHideTask = Task {
-            try? await Task.sleep(nanoseconds: 10_000_000_000)
-            guard !Task.isCancelled else { return }
-            if visibleSkipSegmentID == segmentID && player.isPlaying {
-                visibleSkipSegmentID = nil
-            }
-        }
-    }
-
-    private var currentSkipSegment: SkipSegment? {
-        let segments = !appState.activeSkipSegments.isEmpty
-            ? appState.activeSkipSegments
-            : (appState.activeStreamBundle?.skipSegments ?? [])
-        return segments.first(where: {
-            player.currentTime >= $0.startSeconds
-                && player.currentTime < ($0.endSeconds - 4)
-                && !dismissedSkipSegmentIDs.contains($0.id)
-        })
-    }
-
-    private func skipButtonLabel(for segment: SkipSegment) -> String {
-        let isAnime = detail.item.contentType == .anime || detail.item.title.contains("[ТВ")
-        switch segment.kind {
-        case .intro:
-            return isAnime ? "Пропустить опенинг" : "Пропустить заставку"
-        case .credits:
-            return isAnime ? "Пропустить эндинг" : "Пропустить титры"
-        }
-    }
-
-    private var activeSkipSegmentsForTimeline: [SkipSegment] {
-        !appState.activeSkipSegments.isEmpty
-            ? appState.activeSkipSegments
-            : (appState.activeStreamBundle?.skipSegments ?? [])
     }
 
     private var compactQualityBadgeText: String {
@@ -344,114 +181,16 @@ struct PlayerOverlayView: View {
     }
 
     private var floatingDock: some View {
-        let totalDuration = max(player.duration, 1)
-        let displayedTime = isScrubbing ? scrubTime : player.currentTime
-        let progress = min(max(displayedTime / totalDuration, 0), 1)
         let hasCustomSettingsActive = abs(player.playbackSpeed - 1.0) > 0.01 || player.subtitlesEnabled || showStatsOverlay
 
         return VStack(spacing: 14) {
-            // 1. Просторная шкала прогресса с маркерами OP/ED и крупными таймкодами
-            HStack(spacing: 14) {
-                Text(formatTime(displayedTime))
-                    .font(.system(size: 13.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.95))
-                    .frame(width: 58, alignment: .trailing)
-
-                GeometryReader { geo in
-                    let barWidth = max(1, geo.size.width)
-                    let trackHeight: CGFloat = (isTimelineHovered || isScrubbing) ? 8.5 : 5.5
-                    let activeFrac = CGFloat(progress)
-
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color.white.opacity(0.22))
-                            .frame(height: trackHeight)
-
-                        if player.duration > 0 {
-                            ForEach(activeSkipSegmentsForTimeline) { seg in
-                                let startF = CGFloat(min(max(seg.startSeconds / totalDuration, 0), 1))
-                                let endF = CGFloat(min(max(seg.endSeconds / totalDuration, 0), 1))
-                                let segW = max(4, (endF - startF) * barWidth)
-                                Capsule()
-                                    .fill(seg.kind == .intro ? Color.cyan.opacity(0.60) : Color.amberGold.opacity(0.60))
-                                    .frame(width: segW, height: trackHeight)
-                                    .offset(x: startF * barWidth)
-                            }
-                        }
-
-                        Capsule()
-                            .fill(Color.white)
-                            .frame(width: max(0, activeFrac * barWidth), height: trackHeight)
-
-                        if isTimelineHovered || isScrubbing {
-                            Circle()
-                                .fill(Color.white)
-                                .frame(width: 15, height: 15)
-                                .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
-                                .offset(x: min(max(0, activeFrac * barWidth - 7.5), barWidth - 15))
-                        }
-                    }
-                    .frame(height: 26)
-                    .contentShape(Rectangle())
-                    .onContinuousHover { phase in
-                        switch phase {
-                        case .active(let loc):
-                            isTimelineHovered = true
-                            let frac = min(max(loc.x / barWidth, 0), 1)
-                            let target = Double(frac) * totalDuration
-                            hoverFraction = frac
-                            hoverTimePreview = target
-                            requestScrubPreviewFrame(at: target)
-                            onInteraction()
-                        case .ended:
-                            isTimelineHovered = false
-                            if !isScrubbing {
-                                hoverTimePreview = nil
-                                hoverPreviewTask?.cancel()
-                            }
-                        }
-                    }
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { value in
-                                onInteraction()
-                                let frac = min(max(value.location.x / barWidth, 0), 1)
-                                let target = Double(frac) * totalDuration
-                                isScrubbing = true
-                                scrubTime = target
-                                hoverFraction = frac
-                                hoverTimePreview = target
-                                requestScrubPreviewFrame(at: target)
-                            }
-                            .onEnded { value in
-                                onInteraction()
-                                let frac = min(max(value.location.x / barWidth, 0), 1)
-                                let target = Double(frac) * totalDuration
-                                isScrubbing = false
-                                player.seek(to: target)
-                                if !isTimelineHovered {
-                                    hoverTimePreview = nil
-                                    hoverPreviewTask?.cancel()
-                                }
-                            }
-                    )
-                }
-                .frame(height: 26)
-                .animation(.easeOut(duration: 0.14), value: isTimelineHovered || isScrubbing)
-
-                Button {
-                    onInteraction()
-                    showRemainingTime.toggle()
-                } label: {
-                    let remaining = max(0, player.duration - displayedTime)
-                    Text(showRemainingTime && player.duration > 0 ? "-\(formatTime(remaining))" : formatTime(player.duration))
-                        .font(.system(size: 13.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.76))
-                        .frame(width: 64, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-                .help("Нажмите, чтобы переключить оставшееся / общее время")
-            }
+            // 1. Изолированная шкала прогресса с маркерами OP/ED, таймкодами и превью кадра:
+            // обновляется при тиках currentTime БЕЗ перерисовки остальных кнопок и панели серий!
+            PlayerTimelineScrubberRow(
+                detail: detail,
+                showEpisodesDrawer: showEpisodesDrawer,
+                onInteraction: onInteraction
+            )
 
             // 2. Воздушная строка управления: крупные кнопки транспорта + только главные чипы (без перегруза)
             HStack(spacing: 12) {
@@ -483,6 +222,7 @@ struct PlayerOverlayView: View {
                                 .frame(width: 44, height: 44)
                                 .background(Color.white.opacity(0.18), in: Circle())
                                 .overlay(Circle().strokeBorder(Color.white.opacity(0.28), lineWidth: 0.9))
+                                .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
                         .help("Воспроизведение / Пауза (Пробел / F8)")
@@ -688,6 +428,7 @@ struct PlayerOverlayView: View {
                                 lineWidth: 0.8
                             )
                         )
+                        .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                     .help("Качество видео (\(appState.displayedQualityPillText))")
@@ -780,6 +521,7 @@ struct PlayerOverlayView: View {
                                     .offset(x: -2, y: 2)
                             }
                         }
+                        .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .help("Скорость, субтитры и параметры плеера")
@@ -819,85 +561,8 @@ struct PlayerOverlayView: View {
         .padding(.horizontal, 22)
         .padding(.vertical, 15)
         .liquidGlass(cornerRadius: 20, material: .hudWindow, tintOpacity: 0.10, forceDarkCinema: true)
-        .overlay(alignment: .topLeading) {
-            if let preview = hoverTimePreview, !showEpisodesDrawer {
-                GeometryReader { dockGeo in
-                    // Совмещаем X превью-карточки с внутренней шириной шкалы (левый отступ 22 + 58 + 14 = 94, правый 22 + 64 + 14 = 100)
-                    let trackLeft: CGFloat = 94
-                    let trackRight: CGFloat = 100
-                    let trackW = max(1, dockGeo.size.width - trackLeft - trackRight)
-                    let cardW: CGFloat = 176
-                    let cardH: CGFloat = 100
-                    let rawX = trackLeft + hoverFraction * trackW
-                    let clampedX = min(max(cardW / 2 + 8, rawX), max(cardW / 2 + 8, dockGeo.size.width - cardW / 2 - 8))
-
-                    VStack(spacing: 5) {
-                        ZStack(alignment: .bottom) {
-                            Color.black
-                            if let img = hoverPreviewImage {
-                                Image(nsImage: img)
-                                    .resizable()
-                                    .scaledToFill()
-                            } else if let posterURL = detail.item.posterURL {
-                                PreblurredBackdropView(url: posterURL)
-                                    .opacity(0.45)
-                            }
-                            LinearGradient(
-                                colors: [Color.clear, Color.black.opacity(0.75)],
-                                startPoint: .center,
-                                endPoint: .bottom
-                            )
-                            Text(formatTime(preview))
-                                .font(.system(size: 12.5, weight: .bold, design: .monospaced))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 3)
-                                .background(Color.black.opacity(0.78), in: Capsule())
-                                .padding(.bottom, 6)
-                        }
-                        .frame(width: cardW, height: cardH)
-                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.28), lineWidth: 1)
-                        )
-                        .shadow(color: .black.opacity(0.55), radius: 14, y: 6)
-                    }
-                    .position(x: clampedX, y: -(cardH / 2 + 12))
-                }
-                .allowsHitTesting(false)
-            }
-        }
         .environment(\.colorScheme, .dark)
         .frame(maxWidth: 1040)
-    }
-
-    private func requestScrubPreviewFrame(at seconds: Double) {
-        guard player.duration > 0,
-              let url = ScrubPreviewGenerator.previewURL(from: appState.activeStreamBundle, fallbackURL: player.currentStreamURL) else {
-            return
-        }
-        let bucket = ScrubPreviewGenerator.bucketSeconds(for: seconds)
-        if let cached = ScrubPreviewGenerator.shared.cachedFrame(for: url, at: seconds) {
-            hoverPreviewBucket = bucket
-            hoverPreviewImage = cached
-            return
-        }
-        guard bucket != hoverPreviewBucket else { return }
-        hoverPreviewBucket = bucket
-        let headers = player.currentStreamHeaders
-
-        hoverPreviewTask?.cancel()
-        hoverPreviewTask = Task {
-            // Короткий debounce 55 мс, чтобы при быстром движении мыши не спамить запросы
-            try? await Task.sleep(nanoseconds: 55_000_000)
-            guard !Task.isCancelled else { return }
-            let img = await ScrubPreviewGenerator.shared.frame(for: url, headers: headers, at: seconds)
-            guard !Task.isCancelled, let img else { return }
-            if self.hoverPreviewBucket == bucket {
-                self.hoverPreviewImage = img
-            }
-        }
     }
 
     /// Единое структурированное меню настроек плеера (Скорость, Субтитры, Перемотка, PiP, Статистика).
@@ -923,13 +588,14 @@ struct PlayerOverlayView: View {
                             } label: {
                                 Text(String(format: "%.2gx", spd))
                                     .font(.system(size: 12.5, weight: isSelected ? .bold : .medium, design: .rounded))
-                                    .foregroundStyle(isSelected ? .black : .primary)
+                                    .foregroundStyle(isSelected ? .black : .white.opacity(0.92))
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 6)
                                     .background(
                                         RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                            .fill(isSelected ? Color.cyan : Color.secondary.opacity(0.16))
+                                            .fill(isSelected ? Color.cyan : Color.white.opacity(0.10))
                                     )
+                                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                             }
                             .buttonStyle(.plain)
                         }
@@ -1022,13 +688,14 @@ struct PlayerOverlayView: View {
                             } label: {
                                 Text("\(Int(step))с")
                                     .font(.system(size: 12.5, weight: isSelected ? .bold : .medium, design: .rounded))
-                                    .foregroundStyle(isSelected ? .black : .primary)
+                                    .foregroundStyle(isSelected ? .black : .white.opacity(0.92))
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 5.5)
                                     .background(
                                         RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                            .fill(isSelected ? Color.cyan : Color.secondary.opacity(0.16))
+                                            .fill(isSelected ? Color.cyan : Color.white.opacity(0.10))
                                     )
+                                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                             }
                             .buttonStyle(.plain)
                         }
@@ -1104,6 +771,7 @@ struct PlayerOverlayView: View {
                 lineWidth: 0.8
             )
         )
+        .contentShape(Capsule())
     }
 
     private func dockIconButton(
@@ -1143,7 +811,7 @@ struct PlayerOverlayView: View {
                     .foregroundStyle(.white)
 
                 if detail.seasons.count > 1 {
-                    ScrollView(.horizontal, showsIndicators: false) {
+                    PassthroughHorizontalScrollView {
                         HStack(spacing: 6) {
                             ForEach(detail.seasons) { season in
                                 let isSelected = season.number == (displayedSeason?.number ?? activeSeasonNum)
@@ -1160,6 +828,7 @@ struct PlayerOverlayView: View {
                                             isSelected ? Color.cyan : Color.white.opacity(0.12),
                                             in: Capsule()
                                         )
+                                        .contentShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -1416,8 +1085,9 @@ private struct PlayerEpisodeThumbnailCard: View {
                         downloadManager.cancelJob(id: job.id)
                     } label: {
                         ProgressView().controlSize(.mini)
-                            .frame(width: 24, height: 24)
+                            .frame(width: 26, height: 26)
                             .background(Color.black.opacity(0.68), in: Circle())
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .padding(6)
@@ -1431,8 +1101,9 @@ private struct PlayerEpisodeThumbnailCard: View {
                         Image(systemName: "internaldrive.fill")
                             .font(.system(size: 11.5, weight: .bold))
                             .foregroundStyle(.green)
-                            .frame(width: 24, height: 24)
+                            .frame(width: 26, height: 26)
                             .background(Color.black.opacity(0.68), in: Circle())
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .padding(6)
@@ -1444,8 +1115,9 @@ private struct PlayerEpisodeThumbnailCard: View {
                         Image(systemName: "arrow.down.circle.fill")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.92))
-                            .frame(width: 24, height: 24)
+                            .frame(width: 26, height: 26)
                             .background(Color.black.opacity(0.64), in: Circle())
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .padding(6)
@@ -1505,4 +1177,407 @@ private struct PlayerEpisodeThumbnailCard: View {
 
 private extension Color {
     static let amberGold = Color(red: 1.0, green: 0.78, blue: 0.25)
+}
+
+// MARK: - Изолированные от основного HUD компоненты с подпиской на currentTime (0 лишних перерисовок док-панели)
+
+private func formatPlayerClock(_ seconds: Double) -> String {
+    guard seconds.isFinite && seconds >= 0 else { return "00:00" }
+    let total = Int(seconds)
+    let h = total / 3600
+    let m = (total % 3600) / 60
+    let s = total % 60
+    if h > 0 {
+        return String(format: "%d:%02d:%02d", h, m, s)
+    }
+    return String(format: "%02d:%02d", m, s)
+}
+
+private struct PlayerCenterPlayButton: View {
+    @EnvironmentObject private var player: MPVEngine
+    let onInteraction: () -> Void
+
+    var body: some View {
+        Button {
+            onInteraction()
+            player.setPaused(false)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 20, weight: .bold))
+                Text(player.currentTime > 5 ? "Продолжить просмотр" : "Смотреть")
+                    .font(.system(size: 16, weight: .bold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 26)
+            .padding(.vertical, 14)
+            .liquidGlass(cornerRadius: 28, material: .hudWindow, tintOpacity: 0.16, forceDarkCinema: true)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct PlayerSkipSegmentBanner: View {
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var player: MPVEngine
+    let detail: MediaDetail
+    let showEpisodesDrawer: Bool
+    let onInteraction: () -> Void
+
+    @LocalState private var dismissedSkipSegmentIDs: Set<String> = []
+    @LocalState private var visibleSkipSegmentID: String?
+    @LocalState private var skipAutoHideTask: Task<Void, Never>?
+
+    private var currentSkipSegment: SkipSegment? {
+        let segments = !appState.activeSkipSegments.isEmpty
+            ? appState.activeSkipSegments
+            : (appState.activeStreamBundle?.skipSegments ?? [])
+        return segments.first(where: {
+            player.currentTime >= $0.startSeconds
+                && player.currentTime < ($0.endSeconds - 4)
+                && !dismissedSkipSegmentIDs.contains($0.id)
+        })
+    }
+
+    private func skipButtonLabel(for segment: SkipSegment) -> String {
+        let isAnime = detail.item.contentType == .anime || detail.item.title.contains("[ТВ")
+        switch segment.kind {
+        case .intro:
+            return isAnime ? "Пропустить опенинг" : "Пропустить заставку"
+        case .credits:
+            return isAnime ? "Пропустить эндинг" : "Пропустить титры"
+        }
+    }
+
+    private func scheduleSkipButtonAutoHide(for segmentID: String) {
+        skipAutoHideTask?.cancel()
+        skipAutoHideTask = Task {
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            guard !Task.isCancelled else { return }
+            if visibleSkipSegmentID == segmentID && player.isPlaying {
+                visibleSkipSegmentID = nil
+            }
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            if let activeSkip = currentSkipSegment, visibleSkipSegmentID == activeSkip.id {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        HStack(spacing: 0) {
+                            Button {
+                                onInteraction()
+                                dismissedSkipSegmentIDs.insert(activeSkip.id)
+                                visibleSkipSegmentID = nil
+                                skipAutoHideTask?.cancel()
+                                let isEndingNearEnd = (activeSkip.kind == .credits
+                                    && player.duration > 0
+                                    && activeSkip.endSeconds >= player.duration - 15
+                                    && appState.nextEpisodeForActiveTab() != nil)
+                                if isEndingNearEnd {
+                                    appState.selectNextEpisode()
+                                } else {
+                                    player.seek(to: activeSkip.endSeconds)
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(skipButtonLabel(for: activeSkip))
+                                            .font(.system(size: 13.5, weight: .bold))
+                                        Text("→ \(formatPlayerClock(activeSkip.endSeconds))")
+                                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(.cyan)
+                                    }
+                                    Image(systemName: "forward.end.fill")
+                                        .font(.system(size: 13, weight: .bold))
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.leading, 15)
+                                .padding(.trailing, 11)
+                                .padding(.vertical, 9)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Divider()
+                                .frame(height: 22)
+                                .background(Color.white.opacity(0.2))
+
+                            Button {
+                                onInteraction()
+                                dismissedSkipSegmentIDs.insert(activeSkip.id)
+                                visibleSkipSegmentID = nil
+                                skipAutoHideTask?.cancel()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.white.opacity(0.72))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 10)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Скрыть подсказку")
+                        }
+                        .liquidGlass(cornerRadius: 13, material: .hudWindow, tintOpacity: 0.16, forceDarkCinema: true)
+                        .padding(.trailing, 22)
+                        .padding(.bottom, showEpisodesDrawer ? 248 : 116)
+                    }
+                }
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: visibleSkipSegmentID)
+        .onChange(of: detail.item.id) { _, _ in
+            dismissedSkipSegmentIDs.removeAll()
+            visibleSkipSegmentID = nil
+            skipAutoHideTask?.cancel()
+        }
+        .onChange(of: player.currentStreamURL) { _, _ in
+            dismissedSkipSegmentIDs.removeAll()
+            visibleSkipSegmentID = nil
+            skipAutoHideTask?.cancel()
+        }
+        .onChange(of: currentSkipSegment?.id, initial: true) { _, newSegID in
+            skipAutoHideTask?.cancel()
+            guard let newSegID else {
+                visibleSkipSegmentID = nil
+                return
+            }
+            visibleSkipSegmentID = newSegID
+            if player.isPlaying {
+                scheduleSkipButtonAutoHide(for: newSegID)
+            }
+        }
+        .onChange(of: player.isPlaying) { _, playing in
+            guard let segID = currentSkipSegment?.id else { return }
+            if playing {
+                if visibleSkipSegmentID == nil && !dismissedSkipSegmentIDs.contains(segID) {
+                    visibleSkipSegmentID = segID
+                }
+                if visibleSkipSegmentID == segID {
+                    scheduleSkipButtonAutoHide(for: segID)
+                }
+            } else {
+                skipAutoHideTask?.cancel()
+            }
+        }
+    }
+}
+
+private struct PlayerTimelineScrubberRow: View {
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var player: MPVEngine
+    let detail: MediaDetail
+    let showEpisodesDrawer: Bool
+    let onInteraction: () -> Void
+
+    @LocalState private var isScrubbing = false
+    @LocalState private var scrubTime: Double = 0
+    @LocalState private var hoverTimePreview: Double?
+    @LocalState private var hoverFraction: CGFloat = 0
+    @LocalState private var hoverPreviewImage: NSImage?
+    @LocalState private var hoverPreviewBucket: Int = -1
+    @LocalState private var hoverPreviewTask: Task<Void, Never>?
+    @LocalState private var isTimelineHovered = false
+    @LocalState private var showRemainingTime = false
+
+    private var activeSkipSegmentsForTimeline: [SkipSegment] {
+        !appState.activeSkipSegments.isEmpty
+            ? appState.activeSkipSegments
+            : (appState.activeStreamBundle?.skipSegments ?? [])
+    }
+
+    var body: some View {
+        let totalDuration = max(player.duration, 1)
+        let displayedTime = isScrubbing ? scrubTime : player.currentTime
+        let progress = min(max(displayedTime / totalDuration, 0), 1)
+
+        HStack(spacing: 14) {
+            Text(formatPlayerClock(displayedTime))
+                .font(.system(size: 13.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.95))
+                .frame(width: 58, alignment: .trailing)
+
+            GeometryReader { geo in
+                let barWidth = max(1, geo.size.width)
+                let trackHeight: CGFloat = (isTimelineHovered || isScrubbing) ? 8.5 : 5.5
+                let activeFrac = CGFloat(progress)
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.22))
+                        .frame(height: trackHeight)
+
+                    if player.duration > 0 {
+                        ForEach(activeSkipSegmentsForTimeline) { seg in
+                            let startF = CGFloat(min(max(seg.startSeconds / totalDuration, 0), 1))
+                            let endF = CGFloat(min(max(seg.endSeconds / totalDuration, 0), 1))
+                            let segW = max(4, (endF - startF) * barWidth)
+                            Capsule()
+                                .fill(seg.kind == .intro ? Color.cyan.opacity(0.60) : Color.amberGold.opacity(0.60))
+                                .frame(width: segW, height: trackHeight)
+                                .offset(x: startF * barWidth)
+                        }
+                    }
+
+                    Capsule()
+                        .fill(Color.white)
+                        .frame(width: max(0, activeFrac * barWidth), height: trackHeight)
+
+                    if isTimelineHovered || isScrubbing {
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: 15, height: 15)
+                            .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
+                            .offset(x: min(max(0, activeFrac * barWidth - 7.5), barWidth - 15))
+                    }
+                }
+                .frame(height: 26)
+                .contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let loc):
+                        isTimelineHovered = true
+                        let frac = min(max(loc.x / barWidth, 0), 1)
+                        let target = Double(frac) * totalDuration
+                        hoverFraction = frac
+                        hoverTimePreview = target
+                        requestScrubPreviewFrame(at: target)
+                        onInteraction()
+                    case .ended:
+                        isTimelineHovered = false
+                        if !isScrubbing {
+                            hoverTimePreview = nil
+                            hoverPreviewTask?.cancel()
+                        }
+                    }
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            onInteraction()
+                            let frac = min(max(value.location.x / barWidth, 0), 1)
+                            let target = Double(frac) * totalDuration
+                            isScrubbing = true
+                            scrubTime = target
+                            hoverFraction = frac
+                            hoverTimePreview = target
+                            requestScrubPreviewFrame(at: target)
+                        }
+                        .onEnded { value in
+                            onInteraction()
+                            let frac = min(max(value.location.x / barWidth, 0), 1)
+                            let target = Double(frac) * totalDuration
+                            isScrubbing = false
+                            player.seek(to: target)
+                            if !isTimelineHovered {
+                                hoverTimePreview = nil
+                                hoverPreviewTask?.cancel()
+                            }
+                        }
+                )
+            }
+            .frame(height: 26)
+            .animation(.easeOut(duration: 0.14), value: isTimelineHovered || isScrubbing)
+
+            Button {
+                onInteraction()
+                showRemainingTime.toggle()
+            } label: {
+                let remaining = max(0, player.duration - displayedTime)
+                Text(showRemainingTime && player.duration > 0 ? "-\(formatPlayerClock(remaining))" : formatPlayerClock(player.duration))
+                    .font(.system(size: 13.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.76))
+                    .frame(width: 64, height: 26, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Нажмите, чтобы переключить оставшееся / общее время")
+        }
+        .overlay(alignment: .topLeading) {
+            if let preview = hoverTimePreview, !showEpisodesDrawer {
+                GeometryReader { rowGeo in
+                    let trackLeft: CGFloat = 72
+                    let trackRight: CGFloat = 78
+                    let trackW = max(1, rowGeo.size.width - trackLeft - trackRight)
+                    let cardW: CGFloat = 176
+                    let cardH: CGFloat = 100
+                    let rawX = trackLeft + hoverFraction * trackW
+                    let clampedX = min(max(cardW / 2 - 14, rawX), max(cardW / 2 - 14, rowGeo.size.width - cardW / 2 + 14))
+
+                    VStack(spacing: 5) {
+                        ZStack(alignment: .bottom) {
+                            Color.black
+                            if let img = hoverPreviewImage {
+                                Image(nsImage: img)
+                                    .resizable()
+                                    .scaledToFill()
+                            } else if let posterURL = detail.item.posterURL {
+                                PreblurredBackdropView(url: posterURL)
+                                    .opacity(0.45)
+                            }
+                            LinearGradient(
+                                colors: [Color.clear, Color.black.opacity(0.75)],
+                                startPoint: .center,
+                                endPoint: .bottom
+                            )
+                            Text(formatPlayerClock(preview))
+                                .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 3)
+                                .background(Color.black.opacity(0.78), in: Capsule())
+                                .padding(.bottom, 6)
+                        }
+                        .frame(width: cardW, height: cardH)
+                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.28), lineWidth: 1)
+                        )
+                        .shadow(color: .black.opacity(0.55), radius: 14, y: 6)
+                    }
+                    .position(x: clampedX, y: -(cardH / 2 + 27))
+                }
+                .allowsHitTesting(false)
+            }
+        }
+        .onChange(of: player.currentStreamURL) { _, _ in
+            hoverPreviewTask?.cancel()
+            hoverPreviewImage = nil
+            hoverPreviewBucket = -1
+        }
+    }
+
+    private func requestScrubPreviewFrame(at seconds: Double) {
+        guard player.duration > 0,
+              let url = ScrubPreviewGenerator.previewURL(from: appState.activeStreamBundle, fallbackURL: player.currentStreamURL) else {
+            return
+        }
+        let bucket = ScrubPreviewGenerator.bucketSeconds(for: seconds)
+        if let cached = ScrubPreviewGenerator.shared.cachedFrame(for: url, at: seconds) {
+            hoverPreviewBucket = bucket
+            hoverPreviewImage = cached
+            return
+        }
+        guard bucket != hoverPreviewBucket else { return }
+        hoverPreviewBucket = bucket
+        let headers = player.currentStreamHeaders
+
+        hoverPreviewTask?.cancel()
+        hoverPreviewTask = Task {
+            try? await Task.sleep(nanoseconds: 55_000_000)
+            guard !Task.isCancelled else { return }
+            let img = await ScrubPreviewGenerator.shared.frame(for: url, headers: headers, at: seconds)
+            guard !Task.isCancelled, let img else { return }
+            if self.hoverPreviewBucket == bucket {
+                self.hoverPreviewImage = img
+            }
+        }
+    }
 }

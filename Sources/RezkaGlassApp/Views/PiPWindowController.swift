@@ -259,6 +259,7 @@ private struct PiPPlayerView: View {
                             .frame(width: 44, height: 44)
                             .background(Color.black.opacity(0.60), in: Circle())
                             .overlay(Circle().strokeBorder(Color.white.opacity(0.28), lineWidth: 1))
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .help("Воспроизведение / Пауза")
@@ -319,6 +320,7 @@ private struct PiPPlayerView: View {
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.88))
                             .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help("Выключить / включить звук")
@@ -343,6 +345,7 @@ private struct PiPPlayerView: View {
                 .frame(width: diameter, height: diameter)
                 .background(Color.black.opacity(0.56), in: Circle())
                 .overlay(Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.8))
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .help(help)

@@ -210,6 +210,7 @@ struct SidebarView: View {
                     .padding(.horizontal, 13)
                     .padding(.vertical, 10)
                     .liquidGlass(cornerRadius: 11, material: .hudWindow, tintOpacity: 0.05)
+                    .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .padding(.horizontal, 12)

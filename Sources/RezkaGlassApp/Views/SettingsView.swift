@@ -6,11 +6,9 @@ import RezkaPlayer
 struct SettingsView: View {
     @Environment(\.themePalette) private var palette
     @EnvironmentObject private var appState: AppState
-    @EnvironmentObject private var player: MPVEngine
     @EnvironmentObject private var updater: AppUpdater
 
     @LocalState private var showMirrorWarning: Bool = false
-    @LocalState private var showDiagnostics: Bool = false
 
     var body: some View {
         ScrollView {
@@ -61,6 +59,7 @@ struct SettingsView: View {
                                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                                         .strokeBorder(selected ? palette.accent : palette.border, lineWidth: 0.8)
                                 )
+                                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                             }
                             .buttonStyle(.plain)
                         }
@@ -402,42 +401,9 @@ struct SettingsView: View {
                     .font(.system(size: 14))
                 }
 
-                // 6. Диагностика libmpv
+                // 6. Диагностика libmpv (изолирована в отдельный subview, чтобы тики плеера не перерисовывали все Настройки)
                 settingsCard(title: "Диагностика движка libmpv", icon: "wrench.and.screwdriver") {
-                    HStack {
-                        Circle()
-                            .fill(player.isLibMPVAvailable ? Color.green : Color.orange)
-                            .frame(width: 9, height: 9)
-                        Text(player.libMPVStatusMessage)
-                            .font(.system(size: 13.5, weight: .medium))
-                            .foregroundStyle(palette.primaryText)
-                        Spacer()
-                        Button(showDiagnostics ? "Скрыть логи" : "Показать логи (\(player.diagnosticLogs.count))") {
-                            showDiagnostics.toggle()
-                        }
-                        .buttonStyle(.bordered)
-                    }
-
-                    TextField("Пользовательский путь к libmpv.dylib (пусто = автопоиск Homebrew)", text: $appState.config.player.customLibMPVPath)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 13.5))
-
-                    if showDiagnostics {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 4) {
-                                ForEach(Array(player.diagnosticLogs.enumerated()), id: \.offset) { _, line in
-                                    Text(line)
-                                        .font(.system(size: 12, design: .monospaced))
-                                        .foregroundStyle(palette.primaryText.opacity(0.85))
-                                        .textSelection(.enabled)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .frame(height: 150)
-                        .padding(10)
-                        .background(palette.subtleFill, in: RoundedRectangle(cornerRadius: 8))
-                    }
+                    MPVDiagnosticsSettingsSection(customLibMPVPath: $appState.config.player.customLibMPVPath)
                 }
 
                 HStack {
@@ -556,5 +522,51 @@ struct SettingsView: View {
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
         .liquidGlass(cornerRadius: 15, material: .hudWindow, tintOpacity: 0.05)
+    }
+}
+
+private struct MPVDiagnosticsSettingsSection: View {
+    @Environment(\.themePalette) private var palette
+    @EnvironmentObject private var player: MPVEngine
+    @Binding var customLibMPVPath: String
+    @LocalState private var showDiagnostics: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Circle()
+                    .fill(player.isLibMPVAvailable ? Color.green : Color.orange)
+                    .frame(width: 9, height: 9)
+                Text(player.libMPVStatusMessage)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(palette.primaryText)
+                Spacer()
+                Button(showDiagnostics ? "Скрыть логи" : "Показать логи (\(player.diagnosticLogs.count))") {
+                    showDiagnostics.toggle()
+                }
+                .buttonStyle(.bordered)
+            }
+
+            TextField("Пользовательский путь к libmpv.dylib (пусто = автопоиск Homebrew)", text: $customLibMPVPath)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 13.5))
+
+            if showDiagnostics {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(player.diagnosticLogs.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(palette.primaryText.opacity(0.85))
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(height: 150)
+                .padding(10)
+                .background(palette.subtleFill, in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
     }
 }

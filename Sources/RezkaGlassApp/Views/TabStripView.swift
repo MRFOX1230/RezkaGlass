@@ -20,10 +20,12 @@ struct TabStripView: View {
                                 TabPillView(
                                     tab: tab,
                                     isActive: tabManager.activeTabID == tab.id,
+                                    isDark: palette.isDark,
                                     onSelect: { tabManager.selectTab(id: tab.id) },
                                     onPin: { tabManager.togglePin(id: tab.id) },
                                     onClose: { tabManager.closeTab(id: tab.id) }
                                 )
+                                .equatable()
                             }
                         }
                         .padding(.vertical, 3)
@@ -48,6 +50,8 @@ struct TabStripView: View {
                         Image(systemName: "arrow.uturn.backward.circle")
                             .font(.system(size: 15))
                             .foregroundStyle(palette.secondaryText)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .help("Восстановить закрытую вкладку (⌘⇧T)")
@@ -105,15 +109,28 @@ struct TabStripView: View {
     }
 }
 
-private struct TabPillView: View {
+private struct TabPillView: View, Equatable {
     @Environment(\.themePalette) private var palette
     let tab: TabSession
     let isActive: Bool
+    let isDark: Bool
     let onSelect: () -> Void
     let onPin: () -> Void
     let onClose: () -> Void
 
     @LocalState private var isHovering = false
+
+    static func == (lhs: TabPillView, rhs: TabPillView) -> Bool {
+        lhs.tab.id == rhs.tab.id
+            && lhs.tab.title == rhs.tab.title
+            && lhs.tab.posterURL == rhs.tab.posterURL
+            && lhs.tab.season == rhs.tab.season
+            && lhs.tab.episode == rhs.tab.episode
+            && lhs.tab.isPinned == rhs.tab.isPinned
+            && lhs.tab.unreadUpdateCount == rhs.tab.unreadUpdateCount
+            && lhs.isActive == rhs.isActive
+            && lhs.isDark == rhs.isDark
+    }
 
     var body: some View {
         HStack(spacing: 7) {
@@ -178,7 +195,9 @@ private struct TabPillView: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 10.5, weight: .bold))
                         .foregroundStyle(palette.secondaryText)
-                        .padding(3)
+                        .frame(width: 20, height: 20)
+                        .background(isHovering ? palette.subtleFill : Color.clear, in: Circle())
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .opacity((isHovering || isActive) ? 1 : 0)
@@ -206,6 +225,7 @@ private struct TabPillView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(isActive ? palette.accent.opacity(0.45) : palette.border, lineWidth: 0.75)
         )
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .onHover { isHovering = $0 }
         .onTapGesture(perform: onSelect)
         .contextMenu {

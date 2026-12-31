@@ -726,6 +726,28 @@ private struct PassiveHoverOverlay: NSViewRepresentable {
     }
 }
 
+/// Лёгкий горизонтальный `ScrollView` без боковых стрелок, который прозрачно пробрасывает
+/// вертикальную прокрутку родительскому вертикальному `List` / `ScrollView` (для чипов сезонов, жанров и фильтров).
+public struct PassthroughHorizontalScrollView<Content: View>: View {
+    private let content: () -> Content
+    @StateObject private var controller = HorizontalCarouselScrollController()
+
+    public init(@ViewBuilder content: @escaping () -> Content) {
+        self.content = content
+    }
+
+    public var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            content()
+                .background(
+                    HorizontalScrollViewLocator(controller: controller)
+                        .frame(width: 0, height: 0)
+                        .allowsHitTesting(false)
+                )
+        }
+    }
+}
+
 /// Горизонтальный `ScrollView` с плавными кнопками `‹` / `›` по бокам,
 /// которые появляются только при наведении на область карусели и листают плавно через CoreAnimation.
 /// ВАЖНО:

@@ -28,6 +28,7 @@ struct TitleDetailPlayerView: View {
     @LocalState private var newBookmarkFolderName = ""
     @LocalState private var revealedSpoilers: Set<String> = []
     @LocalState private var hideHUDTask: Task<Void, Never>?
+    @LocalState private var lastPointerActivityAt: CFAbsoluteTime = 0
     @LocalState private var measuredColumnWidth: CGFloat = 960
     @LocalState private var isTitleEntered: Bool = false
 
@@ -362,6 +363,7 @@ struct TitleDetailPlayerView: View {
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                                     .strokeBorder(palette.border, lineWidth: 0.7)
                             )
+                            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .disabled(appState.isLoadingTrailer)
@@ -384,6 +386,7 @@ struct TitleDetailPlayerView: View {
                         .padding(.vertical, 10.5)
                         .foregroundStyle(.white)
                         .background(palette.accent, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                     }
                     .buttonStyle(.plain)
 
@@ -403,6 +406,7 @@ struct TitleDetailPlayerView: View {
                             .foregroundStyle(.green)
                             .background(Color.green.opacity(0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Color.green.opacity(0.45), lineWidth: 0.75))
+                            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     } else {
@@ -437,6 +441,7 @@ struct TitleDetailPlayerView: View {
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                                     .strokeBorder(isLiked ? Color.green.opacity(0.50) : palette.border, lineWidth: 0.75)
                             )
+                            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .help("Нравится — учтём в персональных рекомендациях")
@@ -463,6 +468,7 @@ struct TitleDetailPlayerView: View {
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                                     .strokeBorder(isDisliked ? Color.red.opacity(0.48) : palette.border, lineWidth: 0.75)
                             )
+                            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .help("Не интересно — скроем из рекомендаций и понизим похожие")
@@ -549,7 +555,7 @@ struct TitleDetailPlayerView: View {
                                 .foregroundStyle(palette.secondaryText)
                                 .frame(width: 138, alignment: .leading)
 
-                            ScrollView(.horizontal, showsIndicators: false) {
+                            PassthroughHorizontalScrollView {
                                 HStack(spacing: 8) {
                                     ForEach(detail.item.genres, id: \.self) { genre in
                                         Text(genre)
@@ -688,6 +694,7 @@ struct TitleDetailPlayerView: View {
                 .foregroundStyle(palette.accent)
                 .background(palette.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(palette.accent.opacity(0.45), lineWidth: 0.75))
+                .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
             }
             .buttonStyle(.plain)
             .help("Нажмите, чтобы отменить скачивание")
@@ -707,6 +714,7 @@ struct TitleDetailPlayerView: View {
                 .foregroundStyle(.green)
                 .background(Color.green.opacity(0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Color.green.opacity(0.45), lineWidth: 0.75))
+                .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
             }
             .buttonStyle(.plain)
             .help("Открыть раздел «Загрузки»")
@@ -725,6 +733,7 @@ struct TitleDetailPlayerView: View {
                 .foregroundStyle(palette.primaryText)
                 .background(palette.isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(palette.border, lineWidth: 0.75))
+                .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
             }
             .buttonStyle(.plain)
             .help("Скачать выбранную серию/фильм для офлайн-просмотра (строго по 1 загрузке)")
@@ -790,6 +799,7 @@ struct TitleDetailPlayerView: View {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .strokeBorder(palette.border, lineWidth: 0.75)
                 )
+                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             .buttonStyle(.plain)
         }
@@ -900,6 +910,7 @@ struct TitleDetailPlayerView: View {
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 6)
                                     .background(palette.selectedFill, in: Capsule())
+                                    .contentShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
                                 .popover(isPresented: $showDubPopularityPopover, arrowEdge: .bottom) {
@@ -912,41 +923,28 @@ struct TitleDetailPlayerView: View {
                             }
                         }
 
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190, maximum: 270), spacing: 10)], spacing: 10) {
-                            ForEach(detail.dubbings) { dub in
-                                let isSelected = dub.id == activeDubID
-                                Button {
-                                    appState.switchDubbing(dub)
-                                } label: {
-                                    HStack(spacing: 7) {
-                                        Image(systemName: dub.isPremium ? "crown.fill" : (isSelected ? "speaker.wave.2.fill" : "waveform"))
-                                            .font(.system(size: 13))
-                                            .foregroundStyle(dub.isPremium && !isSelected ? .orange : (isSelected ? .white : palette.secondaryText))
-                                        Text(dub.name)
-                                            .font(.system(size: 14, weight: isSelected ? .bold : .medium))
-                                            .lineLimit(1)
-                                        Spacer(minLength: 0)
-                                        if dub.isOriginal {
-                                            Text("SUB")
-                                                .font(.system(size: 10.5, weight: .bold))
-                                                .padding(.horizontal, 5)
-                                                .padding(.vertical, 2)
-                                                .background(isSelected ? Color.white.opacity(0.22) : palette.subtleFill, in: Capsule())
+                        // Детерминированная сетка озвучек вместо LazyVGrid внутри List (0 пересчётов высот NSTableView при скролле)
+                        let dubCols = max(2, min(5, Int((max(360, measuredColumnWidth - 44) + 10) / 215)))
+                        let dubRows = stride(from: 0, to: detail.dubbings.count, by: dubCols).map { start in
+                            Array(detail.dubbings[start..<min(start + dubCols, detail.dubbings.count)])
+                        }
+                        VStack(spacing: 10) {
+                            ForEach(Array(dubRows.enumerated()), id: \.offset) { _, rowDubs in
+                                HStack(spacing: 10) {
+                                    ForEach(rowDubs) { dub in
+                                        DubbingSelectCardButton(
+                                            dub: dub,
+                                            isSelected: dub.id == activeDubID,
+                                            palette: palette,
+                                            onSelect: { appState.switchDubbing(dub) }
+                                        )
+                                    }
+                                    if rowDubs.count < dubCols {
+                                        ForEach(0..<(dubCols - rowDubs.count), id: \.self) { _ in
+                                            Color.clear.frame(maxWidth: .infinity, minHeight: 40, maxHeight: 40)
                                         }
                                     }
-                                    .foregroundStyle(isSelected ? .white : palette.primaryText)
-                                    .padding(.horizontal, 13)
-                                    .padding(.vertical, 10)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .fill(isSelected ? palette.accent : palette.subtleFill)
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .strokeBorder(isSelected ? palette.accent : palette.border, lineWidth: 0.8)
-                                    )
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
                     }
@@ -959,30 +957,18 @@ struct TitleDetailPlayerView: View {
                             .font(.system(size: 16.5, weight: .bold))
                             .foregroundStyle(palette.primaryText)
 
-                        ScrollView(.horizontal, showsIndicators: false) {
+                        HorizontalArrowCarousel(arrowVerticalOffset: 0) {
                             HStack(spacing: 8) {
                                 ForEach(detail.seasons) { season in
-                                    let isSelected = season.number == activeSeasonNum
-                                    Button {
-                                        appState.selectEpisode(season: season.number, episode: 1)
-                                    } label: {
-                                        Text("Сезон \(season.number)")
-                                            .font(.system(size: 14, weight: isSelected ? .bold : .medium))
-                                            .foregroundStyle(isSelected ? .white : palette.primaryText)
-                                            .padding(.horizontal, 16)
-                                            .padding(.vertical, 9)
-                                            .background(
-                                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                    .fill(isSelected ? palette.accent : palette.subtleFill)
-                                            )
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                    .strokeBorder(isSelected ? palette.accent : palette.border, lineWidth: 0.8)
-                                            )
-                                    }
-                                    .buttonStyle(.plain)
+                                    SeasonSelectCardButton(
+                                        seasonNumber: season.number,
+                                        isSelected: season.number == activeSeasonNum,
+                                        palette: palette,
+                                        onSelect: { appState.selectEpisode(season: season.number, episode: 1) }
+                                    )
                                 }
                             }
+                            .padding(.vertical, 2)
                         }
                     }
                 }
@@ -1039,6 +1025,7 @@ struct TitleDetailPlayerView: View {
                             }
                         }
                         .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .disabled(matched == nil)
@@ -1088,6 +1075,7 @@ struct TitleDetailPlayerView: View {
                                 .padding(.vertical, 10)
                                 .background(Color.white.opacity(0.16), in: Capsule())
                                 .overlay(Capsule().strokeBorder(Color.white.opacity(0.28), lineWidth: 0.9))
+                                .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
                     }
@@ -1259,6 +1247,7 @@ struct TitleDetailPlayerView: View {
                                     .padding(.horizontal, 11)
                                     .padding(.vertical, 5.5)
                                     .background(palette.accent.opacity(0.14), in: Capsule())
+                                    .contentShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
                             } else {
@@ -1276,6 +1265,7 @@ struct TitleDetailPlayerView: View {
                                     .padding(.vertical, 5.5)
                                     .background(palette.subtleFill, in: Capsule())
                                     .overlay(Capsule().strokeBorder(palette.border, lineWidth: 0.7))
+                                    .contentShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
                                 .help("Последовательно скачать все серии \(activeSeason.number)-го сезона (по 1 за раз с паузой)")
@@ -1283,104 +1273,56 @@ struct TitleDetailPlayerView: View {
                         }
                     }
 
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 152, maximum: 190), spacing: 10)], spacing: 10) {
-                        ForEach(activeSeason.episodes) { ep in
-                            let isCurrent = ep.season == activeSeasonNum && ep.episode == activeEpisodeNum
-                            let isWatched = appState.isEpisodeWatched(titleId: detail.item.id, season: ep.season, episode: ep.episode)
-                            let isDownloaded = downloadManager.isEpisodeDownloaded(titleId: detail.item.id, season: ep.season, episode: ep.episode, dubbingId: activeDubId)
-                            let epJob = downloadManager.activeJob(for: detail.item.id, season: ep.season, episode: ep.episode, dubbingId: activeDubId)
-                            HStack(spacing: 4) {
-                                Button {
-                                    appState.selectEpisode(season: ep.season, episode: ep.episode)
-                                    withAnimation(.easeInOut(duration: 0.25)) {
-                                        scrollProxy.scrollTo(playerAnchorID, anchor: .center)
-                                    }
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        HStack(spacing: 6) {
-                                            Image(systemName: isCurrent ? "play.fill" : (isWatched ? "checkmark.circle.fill" : "play.circle"))
-                                                .font(.system(size: 13))
-                                                .foregroundStyle(isCurrent ? .white : (isWatched ? .green : palette.accent))
-                                            Text(ep.title)
-                                                .font(.system(size: 14, weight: isCurrent ? .bold : .semibold))
-                                                .lineLimit(1)
-                                            Spacer(minLength: 0)
-                                        }
+                    // Детерминированная сетка серий вместо LazyVGrid внутри List:
+                    // вся карточка серии кликабельна на 100% площади (включая отступы и углы!), и 0 фризов пересчёта высот NSTableView.
+                    let epCols = max(3, min(7, Int((max(360, measuredColumnWidth - 44) + 10) / 168)))
+                    let epRows = stride(from: 0, to: activeSeason.episodes.count, by: epCols).map { start in
+                        Array(activeSeason.episodes[start..<min(start + epCols, activeSeason.episodes.count)])
+                    }
+                    VStack(spacing: 10) {
+                        ForEach(Array(epRows.enumerated()), id: \.offset) { _, rowEps in
+                            HStack(spacing: 10) {
+                                ForEach(rowEps) { ep in
+                                    let isCurrent = ep.season == activeSeasonNum && ep.episode == activeEpisodeNum
+                                    let isWatched = appState.isEpisodeWatched(titleId: detail.item.id, season: ep.season, episode: ep.episode)
+                                    let isDownloaded = downloadManager.isEpisodeDownloaded(titleId: detail.item.id, season: ep.season, episode: ep.episode, dubbingId: activeDubId)
+                                    let epJob = downloadManager.activeJob(for: detail.item.id, season: ep.season, episode: ep.episode, dubbingId: activeDubId)
 
-                                        if isCurrent {
-                                            ActiveEpisodeProgressBar()
-                                        }
-                                    }
-                                    .foregroundStyle(isCurrent ? .white : palette.primaryText)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                                .buttonStyle(.plain)
-
-                                if !appState.isActiveTabOffline {
-                                    if let epJob {
-                                        Button {
-                                            downloadManager.cancelJob(id: epJob.id)
-                                        } label: {
-                                            HStack(spacing: 4) {
-                                                ProgressView().controlSize(.mini)
-                                                if epJob.progress > 0 {
-                                                    Text("\(Int((epJob.progress * 100).rounded()))%")
-                                                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                                                        .foregroundStyle(isCurrent ? .white : palette.accent)
-                                                }
+                                    EpisodeGridCardButton(
+                                        episode: ep,
+                                        isCurrent: isCurrent,
+                                        isWatched: isWatched,
+                                        isDownloaded: isDownloaded,
+                                        isOfflineTab: appState.isActiveTabOffline,
+                                        activeJob: epJob,
+                                        palette: palette,
+                                        onSelect: {
+                                            appState.selectEpisode(season: ep.season, episode: ep.episode)
+                                            withAnimation(.easeInOut(duration: 0.25)) {
+                                                scrollProxy.scrollTo(playerAnchorID, anchor: .center)
                                             }
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2.5)
-                                            .background((isCurrent ? Color.white : palette.accent).opacity(0.18), in: Capsule())
-                                        }
-                                        .buttonStyle(.plain)
-                                        .help("Отменить загрузку серии")
-                                    } else if isDownloaded {
-                                        Button {
+                                        },
+                                        onToggleWatched: {
+                                            appState.toggleEpisodeWatched(titleId: detail.item.id, season: ep.season, episode: ep.episode)
+                                        },
+                                        onCancelJob: { jobId in
+                                            downloadManager.cancelJob(id: jobId)
+                                        },
+                                        onRequestDeleteDownloaded: {
                                             if let record = downloadManager.offlineRecord(for: detail.item.id)?
                                                 .findDownloadedEpisode(season: ep.season, episode: ep.episode, dubbingId: activeDubId) {
                                                 pendingDeleteEpisode = record
                                             }
-                                        } label: {
-                                            Image(systemName: "internaldrive.fill")
-                                                .font(.system(size: 13.5, weight: .semibold))
-                                                .foregroundStyle(isCurrent ? .white : .green)
-                                                .frame(width: 24, height: 24)
-                                                .contentShape(Rectangle())
-                                        }
-                                        .buttonStyle(.plain)
-                                        .help("Серия скачана на диск · нажмите, чтобы удалить")
-                                    } else {
-                                        Button {
+                                        },
+                                        onDownloadSingle: {
                                             appState.downloadSingleEpisode(detail: detail, season: ep.season, episode: ep.episode, episodeTitle: ep.title)
-                                        } label: {
-                                            Image(systemName: "arrow.down.circle")
-                                                .font(.system(size: 14))
-                                                .foregroundStyle(isCurrent ? .white.opacity(0.85) : palette.secondaryText)
-                                                .frame(width: 22, height: 22)
                                         }
-                                        .buttonStyle(.plain)
-                                        .help("Скачать \(ep.title)")
+                                    )
+                                }
+                                if rowEps.count < epCols {
+                                    ForEach(0..<(epCols - rowEps.count), id: \.self) { _ in
+                                        Color.clear.frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44)
                                     }
-                                }
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                            .padding(.horizontal, 12)
-                            .background(
-                                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                    .fill(isCurrent ? palette.accent : (isDownloaded ? Color.green.opacity(0.08) : palette.subtleFill))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                    .strokeBorder(isCurrent ? palette.accent : (isDownloaded ? Color.green.opacity(0.45) : palette.border), lineWidth: 0.85)
-                            )
-                            .contextMenu {
-                                Button("Смотреть серию") {
-                                    appState.selectEpisode(season: ep.season, episode: ep.episode)
-                                }
-                                Button(isWatched ? "Снять отметку «Просмотрено»" : "Отметить просмотренной") {
-                                    appState.toggleEpisodeWatched(titleId: detail.item.id, season: ep.season, episode: ep.episode)
                                 }
                             }
                         }
@@ -1398,7 +1340,7 @@ struct TitleDetailPlayerView: View {
                             .foregroundStyle(palette.primaryText)
 
                         if scheduleSeasons.count > 1 {
-                            ScrollView(.horizontal, showsIndicators: false) {
+                            PassthroughHorizontalScrollView {
                                 HStack(spacing: 6) {
                                     scheduleFilterChip(title: "Все", isSelected: selectedScheduleSeason == nil) {
                                         scheduleSeasonFilter = nil
@@ -1415,12 +1357,18 @@ struct TitleDetailPlayerView: View {
                         Spacer()
 
                         if filteredSchedule.count > 10 {
-                            Button(showAllScheduleRows ? "Свернуть" : "Показать все (\(filteredSchedule.count))") {
+                            Button {
                                 showAllScheduleRows.toggle()
+                            } label: {
+                                Text(showAllScheduleRows ? "Свернуть" : "Показать все (\(filteredSchedule.count))")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(palette.accent)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(palette.subtleFill, in: Capsule())
+                                    .contentShape(Capsule())
                             }
                             .buttonStyle(.plain)
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(palette.accent)
                         }
                     }
 
@@ -1504,6 +1452,7 @@ struct TitleDetailPlayerView: View {
                                     .padding(.horizontal, 9)
                                     .padding(.vertical, 4)
                                     .background(palette.subtleFill, in: Capsule())
+                                    .contentShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -1523,13 +1472,16 @@ struct TitleDetailPlayerView: View {
     }
 
     private func scheduleFilterChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .buttonStyle(.plain)
-            .font(.system(size: 12.5, weight: isSelected ? .bold : .medium))
-            .foregroundStyle(isSelected ? .white : palette.primaryText)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 4.5)
-            .background(Capsule().fill(isSelected ? palette.accent : palette.subtleFill))
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12.5, weight: isSelected ? .bold : .medium))
+                .foregroundStyle(isSelected ? .white : palette.primaryText)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(isSelected ? palette.accent : palette.subtleFill))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - 6. Все части франшизы (из `HDRezka_macOS`)
@@ -1548,12 +1500,18 @@ struct TitleDetailPlayerView: View {
                     .foregroundStyle(palette.primaryText)
                 Spacer()
                 if isCollapsible {
-                    Button(showAllFranchiseParts ? "Свернуть" : "Показать все (\(franchise.parts.count))") {
+                    Button {
                         showAllFranchiseParts.toggle()
+                    } label: {
+                        Text(showAllFranchiseParts ? "Свернуть" : "Показать все (\(franchise.parts.count))")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(palette.accent)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(palette.subtleFill, in: Capsule())
+                            .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(palette.accent)
                 }
             }
 
@@ -1705,6 +1663,7 @@ struct TitleDetailPlayerView: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 4)
                             .background(Color(red: 0.96, green: 0.77, blue: 0.10), in: Capsule())
+                            .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                     .help("IMDb запросил проверку AWS WAF — пройдите её один раз во встроенном окне")
@@ -1857,6 +1816,7 @@ struct TitleDetailPlayerView: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .background(palette.subtleFill, in: Capsule())
+                            .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -1893,6 +1853,7 @@ struct TitleDetailPlayerView: View {
                 .padding(.vertical, 9)
                 .background(palette.subtleFill, in: Capsule())
                 .overlay(Capsule().stroke(palette.border, lineWidth: 0.75))
+                .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .disabled(appState.isLoadingMoreComments)
@@ -1901,7 +1862,12 @@ struct TitleDetailPlayerView: View {
     }
 
     private func registerPointerActivity() {
-        isHUDVisible = true
+        let now = CFAbsoluteTimeGetCurrent()
+        if !isHUDVisible {
+            isHUDVisible = true
+        }
+        guard now - lastPointerActivityAt >= 0.35 || hideHUDTask == nil else { return }
+        lastPointerActivityAt = now
         hideHUDTask?.cancel()
         hideHUDTask = Task {
             try? await Task.sleep(nanoseconds: 2_500_000_000)
@@ -2278,6 +2244,7 @@ private struct ReviewRowView: View, Equatable {
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
                     .background(palette.subtleFill, in: Capsule())
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .help("Оценить отзыв")
@@ -2309,6 +2276,7 @@ private struct ReviewRowView: View, Equatable {
                                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                                         .strokeBorder(Color.orange.opacity(0.32), lineWidth: 0.75)
                                 )
+                                .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                             }
                             .buttonStyle(.plain)
                         } else {
@@ -2338,5 +2306,202 @@ private struct ReviewRowView: View, Equatable {
                 .stroke(palette.border, lineWidth: 0.75)
         )
         .padding(.leading, CGFloat(min(review.depth, 4)) * 24)
+    }
+}
+
+// MARK: - Полноплощадные карточки озвучки, сезона и серии (кликаются по всей карточке + мягкий hover)
+
+private struct DubbingSelectCardButton: View {
+    let dub: DubbingTrack
+    let isSelected: Bool
+    let palette: ThemePalette
+    let onSelect: () -> Void
+
+    @LocalState private var isHovered = false
+
+    var body: some View {
+        Button(action: onSelect) {
+            HStack(spacing: 7) {
+                Image(systemName: dub.isPremium ? "crown.fill" : (isSelected ? "speaker.wave.2.fill" : "waveform"))
+                    .font(.system(size: 13))
+                    .foregroundStyle(dub.isPremium && !isSelected ? .orange : (isSelected ? .white : palette.secondaryText))
+                Text(dub.name)
+                    .font(.system(size: 14, weight: isSelected ? .bold : .medium))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if dub.isOriginal {
+                    Text("SUB")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(isSelected ? Color.white.opacity(0.22) : palette.subtleFill, in: Capsule())
+                }
+            }
+            .foregroundStyle(isSelected ? .white : palette.primaryText)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(isSelected ? palette.accent : (isHovered ? palette.selectedFill : palette.subtleFill))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(isSelected ? palette.accent : (isHovered ? palette.accent.opacity(0.45) : palette.border), lineWidth: 0.8)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+    }
+}
+
+private struct SeasonSelectCardButton: View {
+    let seasonNumber: Int
+    let isSelected: Bool
+    let palette: ThemePalette
+    let onSelect: () -> Void
+
+    @LocalState private var isHovered = false
+
+    var body: some View {
+        Button(action: onSelect) {
+            Text("Сезон \(seasonNumber)")
+                .font(.system(size: 14, weight: isSelected ? .bold : .medium))
+                .foregroundStyle(isSelected ? .white : palette.primaryText)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(isSelected ? palette.accent : (isHovered ? palette.selectedFill : palette.subtleFill))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(isSelected ? palette.accent : (isHovered ? palette.accent.opacity(0.45) : palette.border), lineWidth: 0.8)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+    }
+}
+
+private struct EpisodeGridCardButton: View {
+    let episode: EpisodeInfo
+    let isCurrent: Bool
+    let isWatched: Bool
+    let isDownloaded: Bool
+    let isOfflineTab: Bool
+    let activeJob: DownloadJob?
+    let palette: ThemePalette
+    let onSelect: () -> Void
+    let onToggleWatched: () -> Void
+    let onCancelJob: (String) -> Void
+    let onRequestDeleteDownloaded: () -> Void
+    let onDownloadSingle: () -> Void
+
+    @LocalState private var isHovered = false
+
+    var body: some View {
+        let trailingReserve: CGFloat = isOfflineTab ? 12 : (activeJob != nil ? 62 : 38)
+        ZStack(alignment: .trailing) {
+            // Основная кнопка занимает 100% площади карточки серии (включая отступы и углы)
+            Button(action: onSelect) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: isCurrent ? "play.fill" : (isWatched ? "checkmark.circle.fill" : "play.circle"))
+                            .font(.system(size: 13))
+                            .foregroundStyle(isCurrent ? .white : (isWatched ? .green : palette.accent))
+                        Text(episode.title)
+                            .font(.system(size: 14, weight: isCurrent ? .bold : .semibold))
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+
+                    if isCurrent {
+                        ActiveEpisodeProgressBar()
+                    }
+                }
+                .foregroundStyle(isCurrent ? .white : palette.primaryText)
+                .padding(.leading, 12)
+                .padding(.trailing, trailingReserve)
+                .padding(.vertical, 11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(
+                            isCurrent
+                                ? palette.accent
+                                : (isDownloaded
+                                    ? Color.green.opacity(isHovered ? 0.14 : 0.08)
+                                    : (isHovered ? palette.selectedFill : palette.subtleFill))
+                        )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(
+                            isCurrent
+                                ? palette.accent
+                                : (isDownloaded
+                                    ? Color.green.opacity(0.45)
+                                    : (isHovered ? palette.accent.opacity(0.45) : palette.border)),
+                            lineWidth: 0.85
+                        )
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            }
+            .buttonStyle(.plain)
+
+            if !isOfflineTab {
+                if let epJob = activeJob {
+                    Button {
+                        onCancelJob(epJob.id)
+                    } label: {
+                        HStack(spacing: 4) {
+                            ProgressView().controlSize(.mini)
+                            if epJob.progress > 0 {
+                                Text("\(Int((epJob.progress * 100).rounded()))%")
+                                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(isCurrent ? .white : palette.accent)
+                            }
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                        .background((isCurrent ? Color.white : palette.accent).opacity(0.18), in: Capsule())
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 8)
+                    .help("Отменить загрузку серии")
+                } else if isDownloaded {
+                    Button(action: onRequestDeleteDownloaded) {
+                        Image(systemName: "internaldrive.fill")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(isCurrent ? .white : .green)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 6)
+                    .help("Серия скачана на диск · нажмите, чтобы удалить")
+                } else {
+                    Button(action: onDownloadSingle) {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.system(size: 14))
+                            .foregroundStyle(isCurrent ? .white.opacity(0.88) : palette.secondaryText)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 6)
+                    .help("Скачать \(episode.title)")
+                }
+            }
+        }
+        .onHover { isHovered = $0 }
+        .contextMenu {
+            Button("Смотреть серию", action: onSelect)
+            Button(isWatched ? "Снять отметку «Просмотрено»" : "Отметить просмотренной", action: onToggleWatched)
+        }
     }
 }

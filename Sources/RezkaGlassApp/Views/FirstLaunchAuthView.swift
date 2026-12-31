@@ -18,6 +18,10 @@ struct FirstLaunchAuthView: View {
     @LocalState private var copiedSupportEmail: Bool = false
 
     private let recoveryEmail = "pswd@hdrezka.org"
+    private static let cachedAppIcon: NSImage? = {
+        guard let url = Bundle.main.url(forResource: "AppIcon1024", withExtension: "png") else { return nil }
+        return NSImage(contentsOf: url)
+    }()
 
     var body: some View {
         ZStack {
@@ -52,8 +56,7 @@ struct FirstLaunchAuthView: View {
                 // Верхняя панель: быстрый переключатель темы прямо на старте
                 HStack {
                     HStack(spacing: 10) {
-                        if let iconURL = Bundle.main.url(forResource: "AppIcon1024", withExtension: "png"),
-                           let nsIcon = NSImage(contentsOf: iconURL) {
+                        if let nsIcon = Self.cachedAppIcon {
                             Image(nsImage: nsIcon)
                                 .resizable()
                                 .interpolation(.high)
@@ -89,6 +92,7 @@ struct FirstLaunchAuthView: View {
                                 .background(
                                     Capsule().fill(selected ? palette.accent : palette.subtleFill)
                                 )
+                                .contentShape(Capsule())
                             }
                             .buttonStyle(.plain)
                         }
@@ -180,6 +184,7 @@ struct FirstLaunchAuthView: View {
                                 RoundedRectangle(cornerRadius: 11, style: .continuous)
                                     .fill(canSubmitDirectLogin ? palette.accent : palette.accent.opacity(0.42))
                             )
+                            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .keyboardShortcut(.defaultAction)
@@ -203,6 +208,7 @@ struct FirstLaunchAuthView: View {
                                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                                         .strokeBorder(palette.border, lineWidth: 0.8)
                                 )
+                                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                             }
                             .buttonStyle(.plain)
                             .help("Открывает встроенный WKWebView внутри приложения без перехода во внешний браузер")
@@ -220,6 +226,7 @@ struct FirstLaunchAuthView: View {
                                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                                             .strokeBorder(palette.border, lineWidth: 0.8)
                                     )
+                                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                             }
                             .buttonStyle(.plain)
                             .popover(isPresented: $showForgotPasswordHelp) {
@@ -338,6 +345,7 @@ struct FirstLaunchAuthView: View {
                         RoundedRectangle(cornerRadius: 9, style: .continuous)
                             .strokeBorder(palette.border, lineWidth: 0.8)
                     )
+                    .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .disabled(appState.isCheckingConnection)
@@ -362,6 +370,8 @@ struct FirstLaunchAuthView: View {
                             .font(.system(size: 12.5, weight: .semibold))
                     }
                     .foregroundStyle(palette.accent)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(appState.isProbingMirrors)
@@ -371,17 +381,20 @@ struct FirstLaunchAuthView: View {
                         HStack(spacing: 6) {
                             ForEach(appState.discoveredWorkingMirrors, id: \.self) { found in
                                 let host = MirrorConfig.displayHost(of: found)
-                                Button(host) {
+                                Button {
                                     mirrorInput = host
                                     _ = appState.applyMirrorAddress(found)
                                     Task { await appState.checkMirrorConnection() }
+                                } label: {
+                                    Text(host)
+                                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(.green)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(Color.green.opacity(0.14), in: Capsule())
+                                        .contentShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
-                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(.green)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Color.green.opacity(0.14), in: Capsule())
                             }
                         }
                     }

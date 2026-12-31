@@ -6,6 +6,7 @@ import RezkaCore
 struct BookmarksFoldersView: View {
     @Environment(\.themePalette) private var palette
     @EnvironmentObject private var appState: AppState
+    var isActive: Bool = true
 
     private enum FolderEditorMode {
         case create
@@ -115,9 +116,9 @@ struct BookmarksFoldersView: View {
             .padding(.horizontal, 26)
             .padding(.vertical, 16)
 
-            // Панель чипов папок закладок
+            // Панель чипов папок закладок (с боковыми стрелками при переполнении)
             if !appState.bookmarkFolders.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
+                HorizontalArrowCarousel(arrowVerticalOffset: -7) {
                     HStack(spacing: 10) {
                         ForEach(appState.bookmarkFolders) { folder in
                             let isSelected = folder.id == (appState.selectedBookmarkFolder?.id)
@@ -149,6 +150,7 @@ struct BookmarksFoldersView: View {
                                 .overlay(
                                     Capsule().strokeBorder(isSelected ? palette.accent : palette.border, lineWidth: 0.8)
                                 )
+                                .contentShape(Capsule())
                             }
                             .buttonStyle(.plain)
                         }

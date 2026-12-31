@@ -6,6 +6,7 @@ import RezkaCore
 struct WatchHistoryView: View {
     @Environment(\.themePalette) private var palette
     @EnvironmentObject private var appState: AppState
+    var isActive: Bool = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -77,94 +78,17 @@ struct WatchHistoryView: View {
             }
 
             // Нативный AppKit-backed List (виртуализированный NSTableView):
-            // переиспользует ~15 видимых ячеек вместо удержания 800+ SwiftUI-строк в памяти — железные 120 Гц!
-            List {
-                // 1. Серверная история HDRezka (/continue/)
-                if !appState.serverWatchHistory.isEmpty {
-                    Text("Синхронизировано с серверов HDRezka (\(appState.serverWatchHistory.count))")
-                        .font(.system(size: 18, weight: .bold))
-                        .foregroundStyle(palette.primaryText)
-                        .padding(.bottom, 4)
-                        .listRowInsets(EdgeInsets(top: 6, leading: 26, bottom: 4, trailing: 26))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-
-                    ForEach(appState.serverWatchHistory) { entry in
-                        ServerHistoryRowView(
-                            entry: entry,
-                            ratings: appState.ratingsByTitleId[entry.item.id] ?? entry.item.embeddedRatings,
-                            palette: palette,
-                            onOpenDetail: {
-                                appState.openServerHistoryEntry(entry, autoPlay: false, enterFullscreen: false)
-                            },
-                            onOpenInBackgroundTab: {
-                                appState.openInTab(entry.item, activate: false)
-                            },
-                            onRemove: {
-                                appState.removeServerHistoryEntry(entry)
-                            },
-                            onContinueFullscreen: {
-                                appState.openServerHistoryEntry(entry, autoPlay: true, enterFullscreen: true)
-                            }
-                        )
-                        .equatable()
-                        .listRowInsets(EdgeInsets(top: 5, leading: 26, bottom: 5, trailing: 26))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                    }
-                }
-
-                // 2. Локальный прогресс на этом Mac
-                if !appState.continueWatching.isEmpty {
-                    Text("Недавний прогресс на этом Mac")
-                        .font(.system(size: 18, weight: .bold))
-                        .foregroundStyle(palette.primaryText)
-                        .padding(.top, appState.serverWatchHistory.isEmpty ? 0 : 14)
-                        .padding(.bottom, 4)
-                        .listRowInsets(EdgeInsets(top: 6, leading: 26, bottom: 4, trailing: 26))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-
-                    ForEach(appState.continueWatching) { record in
-                        LocalProgressRowView(
-                            record: record,
-                            palette: palette,
-                            onOpenDetail: {
-                                appState.resumeProgress(record, autoPlay: false, enterFullscreen: false)
-                            },
-                            onRemove: {
-                                appState.removeLocalContinueWatching(record)
-                            },
-                            onContinueFullscreen: {
-                                appState.resumeProgress(record, autoPlay: true, enterFullscreen: true)
-                            }
-                        )
-                        .listRowInsets(EdgeInsets(top: 5, leading: 26, bottom: 5, trailing: 26))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                    }
-                }
-
-                if appState.serverWatchHistory.isEmpty && appState.continueWatching.isEmpty && !appState.isLoadingHistory {
-                    VStack(spacing: 12) {
-                        Image(systemName: "clock.arrow.circlepath")
-                            .font(.system(size: 38, weight: .light))
-                            .foregroundStyle(palette.mutedText)
-                        Text("История просмотров пуста")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundStyle(palette.primaryText)
-                        Text("Войдите в аккаунт HDRezka или начните просмотр любого фильма или сериала.")
-                            .font(.system(size: 14))
-                            .foregroundStyle(palette.secondaryText)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 70)
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                }
-            }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
+            // замораживает пересчёт 850+ строк, когда раздел «История» скрыт под ZStack, сохраняя позицию скролла до пикселя!
+            WatchHistoryListContentView(
+                isActive: isActive,
+                serverWatchHistory: appState.serverWatchHistory,
+                continueWatching: appState.continueWatching,
+                ratingsCount: appState.ratingsByTitleId.count,
+                isLoadingHistory: appState.isLoadingHistory,
+                palette: palette,
+                appState: appState
+            )
+            .equatable()
         }
         .task {
             if appState.serverWatchHistory.isEmpty {
@@ -178,6 +102,121 @@ struct WatchHistoryView: View {
             return "Записи с сервера HDRezka (/continue/): \(appState.serverWatchHistory.count)"
         }
         return "Гостевой режим · Войдите в аккаунт для загрузки серверной истории HDRezka"
+    }
+}
+
+private struct WatchHistoryListContentView: View, Equatable {
+    let isActive: Bool
+    let serverWatchHistory: [ServerWatchHistoryEntry]
+    let continueWatching: [WatchProgressRecord]
+    let ratingsCount: Int
+    let isLoadingHistory: Bool
+    let palette: ThemePalette
+    let appState: AppState
+
+    static func == (lhs: WatchHistoryListContentView, rhs: WatchHistoryListContentView) -> Bool {
+        if !lhs.isActive && !rhs.isActive && lhs.palette.isDark == rhs.palette.isDark {
+            return true
+        }
+        return lhs.isActive == rhs.isActive
+            && lhs.serverWatchHistory.count == rhs.serverWatchHistory.count
+            && lhs.serverWatchHistory.first?.id == rhs.serverWatchHistory.first?.id
+            && lhs.serverWatchHistory.first?.watchedInfo == rhs.serverWatchHistory.first?.watchedInfo
+            && lhs.continueWatching.count == rhs.continueWatching.count
+            && lhs.continueWatching.first?.id == rhs.continueWatching.first?.id
+            && lhs.continueWatching.first?.positionSeconds == rhs.continueWatching.first?.positionSeconds
+            && lhs.ratingsCount == rhs.ratingsCount
+            && lhs.isLoadingHistory == rhs.isLoadingHistory
+            && lhs.palette.isDark == rhs.palette.isDark
+    }
+
+    var body: some View {
+        List {
+            if !serverWatchHistory.isEmpty {
+                Text("Синхронизировано с серверов HDRezka (\(serverWatchHistory.count))")
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(palette.primaryText)
+                    .padding(.bottom, 4)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 26, bottom: 4, trailing: 26))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+
+                ForEach(serverWatchHistory) { entry in
+                    ServerHistoryRowView(
+                        entry: entry,
+                        ratings: appState.ratingsByTitleId[entry.item.id] ?? entry.item.embeddedRatings,
+                        palette: palette,
+                        onOpenDetail: {
+                            appState.openServerHistoryEntry(entry, autoPlay: false, enterFullscreen: false)
+                        },
+                        onOpenInBackgroundTab: {
+                            appState.openInTab(entry.item, activate: false)
+                        },
+                        onRemove: {
+                            appState.removeServerHistoryEntry(entry)
+                        },
+                        onContinueFullscreen: {
+                            appState.openServerHistoryEntry(entry, autoPlay: true, enterFullscreen: true)
+                        }
+                    )
+                    .equatable()
+                    .listRowInsets(EdgeInsets(top: 5, leading: 26, bottom: 5, trailing: 26))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                }
+            }
+
+            if !continueWatching.isEmpty {
+                Text("Недавний прогресс на этом Mac")
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(palette.primaryText)
+                    .padding(.top, serverWatchHistory.isEmpty ? 0 : 14)
+                    .padding(.bottom, 4)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 26, bottom: 4, trailing: 26))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+
+                ForEach(continueWatching) { record in
+                    LocalProgressRowView(
+                        record: record,
+                        palette: palette,
+                        onOpenDetail: {
+                            appState.resumeProgress(record, autoPlay: false, enterFullscreen: false)
+                        },
+                        onRemove: {
+                            appState.removeLocalContinueWatching(record)
+                        },
+                        onContinueFullscreen: {
+                            appState.resumeProgress(record, autoPlay: true, enterFullscreen: true)
+                        }
+                    )
+                    .equatable()
+                    .listRowInsets(EdgeInsets(top: 5, leading: 26, bottom: 5, trailing: 26))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                }
+            }
+
+            if serverWatchHistory.isEmpty && continueWatching.isEmpty && !isLoadingHistory {
+                VStack(spacing: 12) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 38, weight: .light))
+                        .foregroundStyle(palette.mutedText)
+                    Text("История просмотров пуста")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(palette.primaryText)
+                    Text("Войдите в аккаунт HDRezka или начните просмотр любого фильма или сериала.")
+                        .font(.system(size: 14))
+                        .foregroundStyle(palette.secondaryText)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 70)
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
     }
 }
 
@@ -278,6 +317,7 @@ private struct ServerHistoryRowView: View, Equatable {
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 .strokeBorder(palette.border, lineWidth: 0.6)
                         )
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .help("Открыть в фоновой вкладке")
@@ -292,6 +332,7 @@ private struct ServerHistoryRowView: View, Equatable {
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 .strokeBorder(palette.border, lineWidth: 0.6)
                         )
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .help("Удалить запись из истории на сервере HDRezka")
@@ -303,6 +344,7 @@ private struct ServerHistoryRowView: View, Equatable {
                         .padding(.horizontal, 13)
                         .frame(height: 28)
                         .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .help("Сразу открыть нужную серию с места остановки во весь экран")
@@ -321,12 +363,21 @@ private struct ServerHistoryRowView: View, Equatable {
     }
 }
 
-private struct LocalProgressRowView: View {
+private struct LocalProgressRowView: View, Equatable {
     let record: WatchProgressRecord
     let palette: ThemePalette
     let onOpenDetail: () -> Void
     let onRemove: () -> Void
     let onContinueFullscreen: () -> Void
+
+    static func == (lhs: LocalProgressRowView, rhs: LocalProgressRowView) -> Bool {
+        lhs.record.id == rhs.record.id
+            && lhs.record.season == rhs.record.season
+            && lhs.record.episode == rhs.record.episode
+            && lhs.record.dubbingName == rhs.record.dubbingName
+            && Int(lhs.record.progressFraction * 200) == Int(rhs.record.progressFraction * 200)
+            && lhs.palette.isDark == rhs.palette.isDark
+    }
 
     var body: some View {
         let cardFill = palette.isDark
@@ -360,17 +411,15 @@ private struct LocalProgressRowView: View {
                             }
                         }
 
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule()
-                                    .fill(palette.subtleFill)
-                                    .frame(height: 4)
-                                Capsule()
-                                    .fill(palette.accent)
-                                    .frame(width: max(0, min(1, record.progressFraction)) * geo.size.width, height: 4)
-                            }
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(palette.subtleFill)
+                                .frame(width: 240, height: 4)
+                            Capsule()
+                                .fill(palette.accent)
+                                .frame(width: max(4, 240 * min(max(record.progressFraction, 0), 1)), height: 4)
                         }
-                        .frame(maxWidth: 260, maxHeight: 4)
+                        .frame(width: 240, height: 4)
                     }
 
                     Spacer(minLength: 12)
@@ -391,6 +440,7 @@ private struct LocalProgressRowView: View {
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 .strokeBorder(palette.border, lineWidth: 0.6)
                         )
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .help("Убрать с локальной полки «Продолжить просмотр»")
@@ -402,6 +452,7 @@ private struct LocalProgressRowView: View {
                         .padding(.horizontal, 13)
                         .frame(height: 28)
                         .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .help("Сразу продолжить с места остановки во весь экран")

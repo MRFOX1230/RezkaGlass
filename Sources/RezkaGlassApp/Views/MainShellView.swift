@@ -119,6 +119,7 @@ private struct FullscreenPlayerContainerView: View {
     @LocalState private var isHoldSpeedHidden = false
     @LocalState private var lastObservedPlaying: Bool? = nil
     @LocalState private var hideHUDTask: Task<Void, Never>?
+    @LocalState private var lastPointerActivityAt: CFAbsoluteTime = 0
 
     var body: some View {
         ZStack {
@@ -208,6 +209,7 @@ private struct FullscreenPlayerContainerView: View {
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
                             .liquidGlass(cornerRadius: 12, material: .hudWindow, tintOpacity: 0.14, forceDarkCinema: true)
+                            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }
@@ -256,8 +258,13 @@ private struct FullscreenPlayerContainerView: View {
     }
 
     private func registerPointerActivity() {
-        isHUDVisible = true
+        let now = CFAbsoluteTimeGetCurrent()
+        if !isHUDVisible {
+            isHUDVisible = true
+        }
         NSCursor.setHiddenUntilMouseMoves(false)
+        guard now - lastPointerActivityAt >= 0.35 || hideHUDTask == nil else { return }
+        lastPointerActivityAt = now
         hideHUDTask?.cancel()
         hideHUDTask = Task {
             try? await Task.sleep(nanoseconds: 2_500_000_000)
@@ -328,7 +335,8 @@ struct MainShellView: View {
                                 title: appState.filter.contentType?.displayName ?? "Главная",
                                 items: appState.catalogItems,
                                 showFilters: true,
-                                isHomeMode: true
+                                isHomeMode: true,
+                                isActive: activeSection == .home
                             )
                             .background(canvasBG)
                             .opacity(activeSection == .home ? 1 : 0)
@@ -344,7 +352,7 @@ struct MainShellView: View {
                             }
 
                             if visitedSections.contains(.bookmarks) {
-                                BookmarksFoldersView()
+                                BookmarksFoldersView(isActive: activeSection == .bookmarks)
                                     .background(canvasBG)
                                     .opacity(activeSection == .bookmarks ? 1 : 0)
                                     .allowsHitTesting(activeSection == .bookmarks)
@@ -352,7 +360,7 @@ struct MainShellView: View {
                             }
 
                             if visitedSections.contains(.history) {
-                                WatchHistoryView()
+                                WatchHistoryView(isActive: activeSection == .history)
                                     .background(canvasBG)
                                     .opacity(activeSection == .history ? 1 : 0)
                                     .allowsHitTesting(activeSection == .history)
