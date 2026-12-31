@@ -15,10 +15,34 @@ struct BookmarksFoldersView: View {
     @LocalState private var editorMode: FolderEditorMode?
     @LocalState private var folderNameDraft: String = ""
     @LocalState private var showDeleteConfirmation: Bool = false
+    @LocalState private var gridColumnCount: Int = 5
 
-    private let columns = [
-        GridItem(.adaptive(minimum: 172, maximum: 210), spacing: 20)
-    ]
+    private struct BookmarkRowChunk: Identifiable {
+        let id: String
+        let items: [MediaItem]
+    }
+
+    private func chunkBookmarks(_ source: [MediaItem], columns: Int) -> [BookmarkRowChunk] {
+        guard !source.isEmpty, columns > 0 else { return [] }
+        var result: [BookmarkRowChunk] = []
+        result.reserveCapacity((source.count + columns - 1) / columns)
+        var idx = 0
+        while idx < source.count {
+            let end = min(idx + columns, source.count)
+            let slice = Array(source[idx..<end])
+            result.append(BookmarkRowChunk(id: "\(slice[0].id)-\(idx)-\(columns)", items: slice))
+            idx = end
+        }
+        return result
+    }
+
+    private func updateGridColumns(for width: CGFloat) {
+        let available = max(320, width - 52)
+        let computed = max(3, min(7, Int((available + 18) / 192)))
+        if computed != gridColumnCount {
+            gridColumnCount = computed
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -134,58 +158,68 @@ struct BookmarksFoldersView: View {
                 }
             }
 
-            ScrollView {
-                if !appState.isAuthenticated && appState.bookmarks.isEmpty {
-                    VStack(spacing: 14) {
-                        Image(systemName: "bookmark.circle")
-                            .font(.system(size: 44, weight: .light))
-                            .foregroundStyle(palette.accent)
-                        Text("Войдите в профиль HDRezka для доступа к закладкам")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundStyle(palette.primaryText)
-                        Text("Ваши папки «Смотрю», «Буду смотреть», «Просмотрено» синхронизируются напрямую с аккаунтом.")
-                            .font(.system(size: 14.5))
-                            .foregroundStyle(palette.secondaryText)
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: 460)
-                        Button("Открыть экран входа") {
-                            appState.presentNativeLoginScreen()
+            if !appState.isAuthenticated && appState.bookmarks.isEmpty {
+                VStack(spacing: 14) {
+                    Image(systemName: "bookmark.circle")
+                        .font(.system(size: 44, weight: .light))
+                        .foregroundStyle(palette.accent)
+                    Text("Войдите в профиль HDRezka для доступа к закладкам")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(palette.primaryText)
+                    Text("Ваши папки «Смотрю», «Буду смотреть», «Просмотрено» синхронизируются напрямую с аккаунтом.")
+                        .font(.system(size: 14.5))
+                        .foregroundStyle(palette.secondaryText)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 460)
+                    Button("Открыть экран входа") {
+                        appState.presentNativeLoginScreen()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .padding(.top, 80)
+            } else if appState.isLoadingBookmarks && appState.bookmarks.isEmpty {
+                List {
+                    ForEach(0..<2, id: \.self) { _ in
+                        HStack(spacing: 18) {
+                            ForEach(0..<gridColumnCount, id: \.self) { _ in
+                                Color.gray.opacity(0.14)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 266)
+                                    .cornerRadius(13)
+                            }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 26, bottom: 8, trailing: 26))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 80)
-                } else if appState.isLoadingBookmarks && appState.bookmarks.isEmpty {
-                    LazyVGrid(columns: columns, spacing: 22) {
-                        ForEach(0..<8, id: \.self) { _ in
-                            CachedPosterView(url: nil, title: "", cornerRadius: 13)
-                                .aspectRatio(2.0 / 3.0, contentMode: .fill)
-                        }
-                    }
-                    .padding(.horizontal, 26)
-                    .padding(.bottom, 32)
-                } else if appState.bookmarks.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "folder")
-                            .font(.system(size: 40, weight: .light))
-                            .foregroundStyle(palette.mutedText)
-                        Text(appState.bookmarkFolders.isEmpty ? "Папок закладок пока нет" : "В этой папке пока пусто")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundStyle(palette.primaryText)
-                        Text("Добавляйте фильмы и сериалы кнопкой «В закладки» на странице тайтла или правым кликом по постеру.")
-                            .font(.system(size: 14))
-                            .foregroundStyle(palette.secondaryText)
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: 460)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 80)
-                } else {
-                    VStack(spacing: 18) {
-                        let _ = appState.titleReactionsVersion
-                        LazyVGrid(columns: columns, spacing: 22) {
-                            ForEach(Array(appState.bookmarks.enumerated()), id: \.element.id) { idx, item in
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+            } else if appState.bookmarks.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "folder")
+                        .font(.system(size: 40, weight: .light))
+                        .foregroundStyle(palette.mutedText)
+                    Text(appState.bookmarkFolders.isEmpty ? "Папок закладок пока нет" : "В этой папке пока пусто")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(palette.primaryText)
+                    Text("Добавляйте фильмы и сериалы кнопкой «В закладки» на странице тайтла или правым кликом по постеру.")
+                        .font(.system(size: 14))
+                        .foregroundStyle(palette.secondaryText)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 460)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .padding(.top, 80)
+            } else {
+                let rowChunks = chunkBookmarks(appState.bookmarks, columns: gridColumnCount)
+                let _ = appState.titleReactionsVersion
+                List {
+                    ForEach(Array(rowChunks.enumerated()), id: \.element.id) { rowIndex, chunk in
+                        HStack(alignment: .top, spacing: 18) {
+                            ForEach(chunk.items) { item in
                                 MediaCardView(
                                     item: item,
                                     ratings: appState.ratingsByTitleId[item.id] ?? item.embeddedRatings,
@@ -205,35 +239,60 @@ struct BookmarksFoldersView: View {
                                     enableContextMenu: true
                                 )
                                 .equatable()
+                                .frame(maxWidth: .infinity)
                                 .frame(height: 329)
-                                .onAppear {
-                                    if idx >= max(0, appState.bookmarks.count - 6) && appState.hasMoreBookmarkPages {
-                                        Task { await appState.loadMoreBookmarks() }
-                                    }
+                            }
+                            if chunk.items.count < gridColumnCount {
+                                ForEach(0..<(gridColumnCount - chunk.items.count), id: \.self) { _ in
+                                    Color.clear
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 329)
                                 }
                             }
                         }
+                        .listRowInsets(EdgeInsets(top: 9, leading: 26, bottom: 9, trailing: 26))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                        .onAppear {
+                            if rowIndex >= max(0, rowChunks.count - 2) && appState.hasMoreBookmarkPages && !appState.isLoadingMoreBookmarks {
+                                Task { await appState.loadMoreBookmarks() }
+                            }
+                        }
+                    }
 
-                        if appState.isLoadingMoreBookmarks {
-                            HStack(spacing: 10) {
+                    if appState.isLoadingMoreBookmarks || appState.hasMoreBookmarkPages {
+                        HStack(spacing: 10) {
+                            Spacer()
+                            if appState.isLoadingMoreBookmarks {
                                 ProgressView().controlSize(.small)
                                 Text("Загрузка закладок…")
                                     .font(.system(size: 13.5))
                                     .foregroundStyle(palette.secondaryText)
+                            } else {
+                                Button("Загрузить ещё") {
+                                    Task { await appState.loadMoreBookmarks() }
+                                }
+                                .buttonStyle(.bordered)
                             }
-                            .padding(.vertical, 12)
-                        } else if appState.hasMoreBookmarkPages {
-                            Button("Загрузить ещё") {
-                                Task { await appState.loadMoreBookmarks() }
-                            }
-                            .buttonStyle(.bordered)
+                            Spacer()
                         }
+                        .frame(height: 52)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 26, bottom: 26, trailing: 26))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
                     }
-                    .padding(.horizontal, 26)
-                    .padding(.bottom, 34)
                 }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
             }
         }
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { updateGridColumns(for: geo.size.width) }
+                    .onChange(of: geo.size.width) { _, newW in updateGridColumns(for: newW) }
+            }
+        )
         .task {
             if appState.bookmarkFolders.isEmpty && appState.isAuthenticated {
                 await appState.refreshBookmarkFoldersAndItems()

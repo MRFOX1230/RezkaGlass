@@ -15,10 +15,34 @@ struct ReactionsView: View {
     }
 
     @LocalState private var selectedTab: ReactionTab = .liked
+    @LocalState private var gridColumnCount: Int = 5
 
-    private let columns = [
-        GridItem(.adaptive(minimum: 162, maximum: 196), spacing: 18)
-    ]
+    private struct ReactionRowChunk: Identifiable {
+        let id: String
+        let items: [StoredReactionTitle]
+    }
+
+    private func chunkReactions(_ source: [StoredReactionTitle], columns: Int) -> [ReactionRowChunk] {
+        guard !source.isEmpty, columns > 0 else { return [] }
+        var result: [ReactionRowChunk] = []
+        result.reserveCapacity((source.count + columns - 1) / columns)
+        var idx = 0
+        while idx < source.count {
+            let end = min(idx + columns, source.count)
+            let slice = Array(source[idx..<end])
+            result.append(ReactionRowChunk(id: "\(slice[0].id)-\(idx)-\(columns)", items: slice))
+            idx = end
+        }
+        return result
+    }
+
+    private func updateGridColumns(for width: CGFloat) {
+        let available = max(320, width - 52)
+        let computed = max(3, min(7, Int((available + 18) / 186)))
+        if computed != gridColumnCount {
+            gridColumnCount = computed
+        }
+    }
 
     var body: some View {
         let _ = appState.titleReactionsVersion
@@ -58,51 +82,74 @@ struct ReactionsView: View {
             .padding(.horizontal, 26)
             .padding(.vertical, 16)
 
-            ScrollView {
-                if items.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: selectedTab == .liked ? "hand.thumbsup" : "hand.thumbsdown")
-                            .font(.system(size: 38, weight: .light))
-                            .foregroundStyle(palette.mutedText)
-                        Text(selectedTab == .liked ? "Пока нет лайкнутых тайтлов" : "Список «Не моё» пуст")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundStyle(palette.primaryText)
-                        Text(selectedTab == .liked
-                             ? "Нажимайте 👍 на карточках или страницах тайтлов — они появятся здесь и усилят ваши рекомендации."
-                             : "Нажимайте 👎 на неинтересных тайтлах — они скроются из рекомендаций и появятся здесь, если захотите их вернуть.")
-                            .font(.system(size: 14))
-                            .foregroundStyle(palette.secondaryText)
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: 460)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 90)
-                } else {
-                    LazyVGrid(columns: columns, spacing: 22) {
-                        ForEach(items) { entry in
-                            StoredReactionCardView(
-                                entry: entry,
-                                isLiked: selectedTab == .liked,
-                                userScore: entry.rezkaItem.flatMap { appState.userVotedScoresByTitleId[$0.id] },
-                                palette: palette,
-                                onOpen: {
-                                    let openInBg = NSEvent.modifierFlags.contains(.command)
-                                    appState.openStoredReactionTitle(entry, activate: !openInBg)
-                                },
-                                onToggleLike: {
-                                    appState.toggleLikeForStoredReaction(entry)
-                                },
-                                onToggleDislike: {
-                                    appState.toggleDislikeForStoredReaction(entry)
-                                }
-                            )
-                        }
-                    }
-                    .padding(.horizontal, 26)
-                    .padding(.bottom, 34)
+            if items.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: selectedTab == .liked ? "hand.thumbsup" : "hand.thumbsdown")
+                        .font(.system(size: 38, weight: .light))
+                        .foregroundStyle(palette.mutedText)
+                    Text(selectedTab == .liked ? "Пока нет лайкнутых тайтлов" : "Список «Не моё» пуст")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(palette.primaryText)
+                    Text(selectedTab == .liked
+                         ? "Нажимайте 👍 на карточках или страницах тайтлов — они появятся здесь и усилят ваши рекомендации."
+                         : "Нажимайте 👎 на неинтересных тайтлах — они скроются из рекомендаций и появятся здесь, если захотите их вернуть.")
+                        .font(.system(size: 14))
+                        .foregroundStyle(palette.secondaryText)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 460)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .padding(.top, 90)
+            } else {
+                let rowChunks = chunkReactions(items, columns: gridColumnCount)
+                List {
+                    ForEach(rowChunks) { chunk in
+                        HStack(alignment: .top, spacing: 18) {
+                            ForEach(chunk.items) { entry in
+                                StoredReactionCardView(
+                                    entry: entry,
+                                    isLiked: selectedTab == .liked,
+                                    userScore: entry.rezkaItem.flatMap { appState.userVotedScoresByTitleId[$0.id] },
+                                    palette: palette,
+                                    onOpen: {
+                                        let openInBg = NSEvent.modifierFlags.contains(.command)
+                                        appState.openStoredReactionTitle(entry, activate: !openInBg)
+                                    },
+                                    onToggleLike: {
+                                        appState.toggleLikeForStoredReaction(entry)
+                                    },
+                                    onToggleDislike: {
+                                        appState.toggleDislikeForStoredReaction(entry)
+                                    }
+                                )
+                                .equatable()
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 318)
+                            }
+                            if chunk.items.count < gridColumnCount {
+                                ForEach(0..<(gridColumnCount - chunk.items.count), id: \.self) { _ in
+                                    Color.clear
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 318)
+                                }
+                            }
+                        }
+                        .listRowInsets(EdgeInsets(top: 9, leading: 26, bottom: 9, trailing: 26))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
             }
         }
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { updateGridColumns(for: geo.size.width) }
+                    .onChange(of: geo.size.width) { _, newW in updateGridColumns(for: newW) }
+            }
+        )
     }
 
     private func reactionTabPill(tab: ReactionTab, icon: String, count: Int, activeColor: Color) -> some View {
@@ -132,7 +179,7 @@ struct ReactionsView: View {
     }
 }
 
-private struct StoredReactionCardView: View {
+private struct StoredReactionCardView: View, Equatable {
     let entry: StoredReactionTitle
     let isLiked: Bool
     let userScore: Int?
@@ -141,66 +188,68 @@ private struct StoredReactionCardView: View {
     let onToggleLike: () -> Void
     let onToggleDislike: () -> Void
 
+    static func == (lhs: StoredReactionCardView, rhs: StoredReactionCardView) -> Bool {
+        lhs.entry.id == rhs.entry.id
+            && lhs.entry.posterURL == rhs.entry.posterURL
+            && lhs.isLiked == rhs.isLiked
+            && lhs.userScore == rhs.userScore
+            && lhs.palette.isDark == rhs.palette.isDark
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Color.clear
-                .aspectRatio(2.0 / 3.0, contentMode: .fit)
-                .overlay {
-                    ZStack(alignment: .topLeading) {
-                        CachedPosterView(url: entry.posterURL, title: entry.title, cornerRadius: 0)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            ZStack(alignment: .topLeading) {
+                CachedPosterView(url: entry.posterURL, title: entry.title, cornerRadius: 13)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                        LinearGradient(
-                            colors: [Color.clear, Color.black.opacity(0.55)],
-                            startPoint: .center,
-                            endPoint: .bottom
-                        )
+                LinearGradient(
+                    colors: [Color.clear, Color.black.opacity(0.55)],
+                    startPoint: .center,
+                    endPoint: .bottom
+                )
+                .cornerRadius(13)
 
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack(spacing: 4) {
-                                if let userScore {
-                                    Text("★ \(userScore)/10")
-                                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 3)
-                                        .background(Color.orange.opacity(0.88), in: Capsule())
-                                }
-                                Spacer(minLength: 4)
-                                HStack(spacing: 4) {
-                                    Button(action: onToggleLike) {
-                                        Image(systemName: isLiked ? "hand.thumbsup.fill" : "hand.thumbsup")
-                                            .font(.system(size: 10, weight: .bold))
-                                            .foregroundStyle(isLiked ? .green : .white.opacity(0.86))
-                                            .frame(width: 24, height: 24)
-                                            .background(isLiked ? Color.green.opacity(0.28) : Color.black.opacity(0.64), in: Circle())
-                                            .overlay(Circle().strokeBorder(isLiked ? Color.green.opacity(0.65) : Color.white.opacity(0.20), lineWidth: 0.7))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help(isLiked ? "Убрать из «Нравится»" : "Перенести в «Нравится»")
-
-                                    Button(action: onToggleDislike) {
-                                        Image(systemName: !isLiked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
-                                            .font(.system(size: 10, weight: .bold))
-                                            .foregroundStyle(!isLiked ? .red : .white.opacity(0.82))
-                                            .frame(width: 24, height: 24)
-                                            .background(!isLiked ? Color.red.opacity(0.28) : Color.black.opacity(0.64), in: Circle())
-                                            .overlay(Circle().strokeBorder(!isLiked ? Color.red.opacity(0.65) : Color.white.opacity(0.20), lineWidth: 0.7))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help(!isLiked ? "Убрать из «Не моё»" : "Перенести в «Не моё»")
-                                }
-                            }
-                            Spacer()
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 4) {
+                        if let userScore {
+                            Text("★ \(userScore)/10")
+                                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color.orange.opacity(0.88), in: Capsule())
                         }
-                        .padding(9)
+                        Spacer(minLength: 4)
+                        HStack(spacing: 4) {
+                            Button(action: onToggleLike) {
+                                Image(systemName: isLiked ? "hand.thumbsup.fill" : "hand.thumbsup")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(isLiked ? .green : .white.opacity(0.86))
+                                    .frame(width: 24, height: 24)
+                                    .background(isLiked ? Color.green.opacity(0.28) : Color.black.opacity(0.64), in: Circle())
+                                    .overlay(Circle().strokeBorder(isLiked ? Color.green.opacity(0.65) : Color.white.opacity(0.20), lineWidth: 0.7))
+                            }
+                            .buttonStyle(.plain)
+                            .help(isLiked ? "Убрать из «Нравится»" : "Перенести в «Нравится»")
+
+                            Button(action: onToggleDislike) {
+                                Image(systemName: !isLiked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(!isLiked ? .red : .white.opacity(0.82))
+                                    .frame(width: 24, height: 24)
+                                    .background(!isLiked ? Color.red.opacity(0.28) : Color.black.opacity(0.64), in: Circle())
+                                    .overlay(Circle().strokeBorder(!isLiked ? Color.red.opacity(0.65) : Color.white.opacity(0.20), lineWidth: 0.7))
+                            }
+                            .buttonStyle(.plain)
+                            .help(!isLiked ? "Убрать из «Не моё»" : "Перенести в «Не моё»")
+                        }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            .strokeBorder(palette.border, lineWidth: 0.75)
-                    )
+                    Spacer()
                 }
+                .padding(9)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 255)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(entry.title)

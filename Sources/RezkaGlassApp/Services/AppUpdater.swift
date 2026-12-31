@@ -157,40 +157,20 @@ public final class AppUpdater: ObservableObject {
             request.timeoutInterval = 180
             request.setValue("RezkaGlass/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
-            let (bytes, response) = try await URLSession.shared.bytes(for: request)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                throw UpdaterError.network("Не удалось скачать обновление.")
-            }
-
-            let expectedLength = http.expectedContentLength
-            FileManager.default.createFile(atPath: dmgFileURL.path, contents: nil)
-            let handle = try FileHandle(forWritingTo: dmgFileURL)
-            defer { try? handle.close() }
-
-            var downloaded: Int64 = 0
-            var buffer = Data()
-            buffer.reserveCapacity(128 * 1024)
-            var lastUIProgressUpdate = Date.distantPast
-
-            for try await byte in bytes {
-                buffer.append(byte)
-                if buffer.count >= 64 * 1024 {
-                    try handle.write(contentsOf: buffer)
-                    downloaded += Int64(buffer.count)
-                    buffer.removeAll(keepingCapacity: true)
-                    let now = Date()
-                    if expectedLength > 0 && now.timeIntervalSince(lastUIProgressUpdate) >= 0.1 {
-                        lastUIProgressUpdate = now
-                        let progress = min(1.0, max(0.0, Double(downloaded) / Double(expectedLength)))
-                        state = .downloading(version: version, progress: progress)
+            // Скачиваем DMG напрямую на диск через нативный URLSessionDownloadTask (на максимальной скорости канала,
+            // без побайтового await на MainActor).
+            let downloadedTempURL = try await Self.downloadFileFast(request: request) { [weak self] progress in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if case .downloading(let v, _) = self.state, v == version {
+                        self.state = .downloading(version: version, progress: progress)
                     }
                 }
             }
-            if !buffer.isEmpty {
-                try handle.write(contentsOf: buffer)
-                downloaded += Int64(buffer.count)
+            if FileManager.default.fileExists(atPath: dmgFileURL.path) {
+                try? FileManager.default.removeItem(at: dmgFileURL)
             }
-            try handle.synchronize()
+            try FileManager.default.moveItem(at: downloadedTempURL, to: dmgFileURL)
             state = .downloading(version: version, progress: 1.0)
 
             // Тихое монтирование DMG и извлечение нового .app вне main thread
@@ -229,10 +209,10 @@ public final class AppUpdater: ObservableObject {
         let stagedAppURL = workDir.appendingPathComponent("RezkaGlass.app", isDirectory: true)
         try FileManager.default.createDirectory(at: mountDir, withIntermediateDirectories: true)
 
-        // 1. Монтируем DMG полностью скрыто (без окна Finder и без автозапуска)
+        // 1. Монтируем DMG полностью скрыто и без долгой проверки контрольных сумм (-noverify)
         let attach = try runProcess(
             "/usr/bin/hdiutil",
-            arguments: ["attach", dmgURL.path, "-nobrowse", "-noautoopen", "-readonly", "-mountpoint", mountDir.path]
+            arguments: ["attach", dmgURL.path, "-nobrowse", "-noautoopen", "-noverify", "-readonly", "-mountpoint", mountDir.path]
         )
         guard attach.exitCode == 0 else {
             throw UpdaterError.install("Не удалось смонтировать образ обновления: \(attach.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
@@ -347,6 +327,92 @@ public final class AppUpdater: ObservableObject {
         let stdout = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         let stderr = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         return (process.terminationStatus, stdout, stderr)
+    }
+
+    nonisolated private static func downloadFileFast(
+        request: URLRequest,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> URL {
+        try await withCheckedThrowingContinuation { continuation in
+            let delegate = FastDownloadDelegate(onProgress: onProgress, continuation: continuation)
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = 60
+            config.timeoutIntervalForResource = 300
+            let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+            delegate.session = session
+            let task = session.downloadTask(with: request)
+            task.resume()
+        }
+    }
+
+    private final class FastDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+        let onProgress: @Sendable (Double) -> Void
+        var session: URLSession?
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<URL, Error>?
+        private var lastProgressTime: TimeInterval = 0
+        private var movedFileURL: URL?
+
+        init(onProgress: @escaping @Sendable (Double) -> Void, continuation: CheckedContinuation<URL, Error>) {
+            self.onProgress = onProgress
+            self.continuation = continuation
+        }
+
+        private func finish(with result: Result<URL, Error>) {
+            let cont: CheckedContinuation<URL, Error>? = lock.withLock {
+                let c = continuation
+                continuation = nil
+                return c
+            }
+            session?.finishTasksAndInvalidate()
+            session = nil
+            cont?.resume(with: result)
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            downloadTask: URLSessionDownloadTask,
+            didWriteData bytesWritten: Int64,
+            totalBytesWritten: Int64,
+            totalBytesExpectedToWrite: Int64
+        ) {
+            guard totalBytesExpectedToWrite > 0 else { return }
+            let now = CFAbsoluteTimeGetCurrent()
+            let shouldEmit: Bool = lock.withLock {
+                if now - lastProgressTime >= 0.08 || totalBytesWritten >= totalBytesExpectedToWrite {
+                    lastProgressTime = now
+                    return true
+                }
+                return false
+            }
+            if shouldEmit {
+                onProgress(min(1.0, max(0.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))))
+            }
+        }
+
+        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+            if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                finish(with: .failure(UpdaterError.network("Ошибка загрузки обновления (HTTP \(http.statusCode)).")))
+                return
+            }
+            let safeTemp = FileManager.default.temporaryDirectory
+                .appendingPathComponent("rezka-dl-\(UUID().uuidString).dmg")
+            do {
+                try FileManager.default.moveItem(at: location, to: safeTemp)
+                lock.withLock { movedFileURL = safeTemp }
+                finish(with: .success(safeTemp))
+            } catch {
+                finish(with: .failure(error))
+            }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            if let error {
+                finish(with: .failure(error))
+            } else if lock.withLock({ movedFileURL == nil }) {
+                finish(with: .failure(UpdaterError.network("Загрузка обновления завершилась без файла.")))
+            }
+        }
     }
 
     nonisolated private static func shellQuote(_ value: String) -> String {

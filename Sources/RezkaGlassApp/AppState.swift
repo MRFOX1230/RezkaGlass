@@ -58,8 +58,16 @@ public final class AppState: ObservableObject {
     @Published public var isLoadingHistory: Bool = false
     @Published public var historyStatusMessage: String?
     @Published public var seriesUpdates: [SeriesUpdateItem] = []
+    @Published public private(set) var filteredSeriesUpdates: [SeriesUpdateItem] = []
+    @Published public private(set) var unseenUpdateCount: Int = 0
     @Published public var isLoadingSeriesUpdates: Bool = false
-    @Published public var filterUpdatesByBookmarked: Bool = true
+    @Published public var filterUpdatesByBookmarked: Bool = true {
+        didSet {
+            if oldValue != filterUpdatesByBookmarked {
+                rebuildFilteredSeriesUpdates()
+            }
+        }
+    }
     private var siteSeriesUpdates: [SeriesUpdateItem] = []
     private var seenSeriesUpdateIds: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "rezka.seenSeriesUpdateIds") ?? [])
     @Published public var ratingsByTitleId: [String: RatingPair] = [:]
@@ -167,6 +175,14 @@ public final class AppState: ObservableObject {
     private let mediaKeys = MediaKeyController()
 
     private var detailCache: [String: MediaDetail] = [:]
+    private var reactionKeysCache: [String: Set<String>] = [:]
+    private static let detailDiskQueue = DispatchQueue(label: "com.rezkaglass.detailcache.io", qos: .utility)
+    private static let detailCacheDir: URL = {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        let dir = caches.appendingPathComponent("RezkaGlass/Details", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
     private var catalogPageCache: [String: (items: [MediaItem], hasMore: Bool, cachedAt: Date)] = [:]
     private var catalogLoadTask: Task<Void, Never>?
     private var streamBundleCache: [String: (bundle: StreamBundle, cachedAt: Date)] = [:]
@@ -719,11 +735,7 @@ public final class AppState: ObservableObject {
         }
     }
 
-    public var unseenUpdateCount: Int {
-        filteredSeriesUpdates.filter { !$0.isSeen }.count
-    }
-
-    public var filteredSeriesUpdates: [SeriesUpdateItem] {
+    private func recomputeFilteredSeriesUpdatesValue() -> [SeriesUpdateItem] {
         guard filterUpdatesByBookmarked else {
             return Array(seriesUpdates.prefix(20))
         }
@@ -754,6 +766,17 @@ public final class AppState: ObservableObject {
             )
         }
         return Array(matched.prefix(20))
+    }
+
+    private func rebuildFilteredSeriesUpdates() {
+        let next = recomputeFilteredSeriesUpdatesValue()
+        let nextUnseen = next.reduce(0) { $0 + ($1.isSeen ? 0 : 1) }
+        if self.filteredSeriesUpdates != next {
+            self.filteredSeriesUpdates = next
+        }
+        if self.unseenUpdateCount != nextUnseen {
+            self.unseenUpdateCount = nextUnseen
+        }
     }
 
     public var heroItem: MediaItem? {
@@ -1970,6 +1993,9 @@ public final class AppState: ObservableObject {
     /// Единый набор ключей тайтла (ID HDRezka + русское название + все оригинальные названия через `/` и `|`),
     /// чтобы лайки/дизлайки из рекомендаций IMDb/AniList и со страниц HDRezka всегда были единым целым без дубликатов.
     private func allReactionKeys(for item: MediaItem) -> Set<String> {
+        if let cached = reactionKeysCache[item.id] {
+            return cached
+        }
         var keys: Set<String> = ["id:\(item.id)"]
         let normTitle = RecommendationEngine.normalizeTitle(item.title)
         if !normTitle.isEmpty { keys.insert(normTitle) }
@@ -1979,6 +2005,10 @@ public final class AppState: ObservableObject {
                 if !normPart.isEmpty { keys.insert(normPart) }
             }
         }
+        if reactionKeysCache.count > 4000 {
+            reactionKeysCache.removeAll(keepingCapacity: true)
+        }
+        reactionKeysCache[item.id] = keys
         return keys
     }
 
@@ -2128,11 +2158,15 @@ public final class AppState: ObservableObject {
     }
 
     public func isTitleLiked(_ item: MediaItem) -> Bool {
-        !likedRecommendationKeys.isDisjoint(with: allReactionKeys(for: item))
+        guard !likedRecommendationKeys.isEmpty else { return false }
+        if likedRecommendationKeys.contains("id:\(item.id)") { return true }
+        return !likedRecommendationKeys.isDisjoint(with: allReactionKeys(for: item))
     }
 
     public func isTitleDisliked(_ item: MediaItem) -> Bool {
-        !dismissedRecommendationKeys.isDisjoint(with: allReactionKeys(for: item))
+        guard !dismissedRecommendationKeys.isEmpty else { return false }
+        if dismissedRecommendationKeys.contains("id:\(item.id)") { return true }
+        return !dismissedRecommendationKeys.isDisjoint(with: allReactionKeys(for: item))
     }
 
     /// Синхронизирует реакцию 👍 (10/10) или 👎 (1/10) с рейтингом тайтла на сайте HDRezka.
@@ -2788,10 +2822,14 @@ public final class AppState: ObservableObject {
         UserDefaults.standard.removeObject(forKey: "rezka.searchHistory")
     }
 
+    private static let updateDateTimeSuffixRegex: NSRegularExpression = {
+        try! NSRegularExpression(pattern: #",?\s*\d{1,2}:\d{2}\s*$"#, options: [])
+    }()
+
     private static func normalizeUpdateDateGroup(_ raw: String) -> String {
-        let trimmed = raw
-            .replacingOccurrences(of: #",?\s*\d{1,2}:\d{2}\s*$"#, with: "", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let range = NSRange(location: 0, length: (raw as NSString).length)
+        let stripped = updateDateTimeSuffixRegex.stringByReplacingMatches(in: raw, options: [], range: range, withTemplate: "")
+        let trimmed = stripped.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "Недавно" }
         return trimmed.prefix(1).uppercased() + trimmed.dropFirst()
     }
@@ -2820,7 +2858,8 @@ public final class AppState: ObservableObject {
         }
 
         self.seriesUpdates = top20
-        tabManager.applyUnreadUpdates(self.seriesUpdates)
+        self.rebuildFilteredSeriesUpdates()
+        tabManager.applyUnreadUpdates(self.filteredSeriesUpdates)
     }
 
     private func persistSeenSeriesUpdateIds() {
@@ -3286,7 +3325,10 @@ public final class AppState: ObservableObject {
         lastSkipDetectKey = nil
         activeSkipSegments = []
 
-        let cachedDetail = detailCache[session.titleId]
+        let cachedDetail = detailCache[session.titleId] ?? Self.loadDetailFromDiskCache(titleId: session.titleId)
+        if let cachedDetail, detailCache[session.titleId] == nil {
+            detailCache[session.titleId] = cachedDetail
+        }
         let hasInstantCachedStream: Bool = {
             guard let detail = cachedDetail, cachedPlaybackHeaders != nil else { return false }
             let defaultDubId = detail.activeDubbingId ?? detail.dubbings.first?.id
@@ -3369,6 +3411,7 @@ public final class AppState: ObservableObject {
                 let detail = try await catalogClient.fetchDetail(for: session.pageURL)
                 guard !Task.isCancelled, self.activeDetailLoadToken == loadToken else { return }
                 self.detailCache[session.titleId] = detail
+                Self.saveDetailToDiskCache(detail)
                 // Синхронизируем офлайн-снимок ТОЛЬКО при реальном онлайн-открытии страницы тайтла
                 self.downloadManager.syncOnlineDetailMetadata(detail)
                 // Пассивно запоминаем imdbId открытого тайтла в дисковый кэш для мгновенного поиска рекомендаций IMDb
@@ -4128,16 +4171,50 @@ public final class AppState: ObservableObject {
     }
 
     nonisolated private static func saveRecSeedsDiskCache(_ cache: [String: CachedSeedRecommendations]) {
-        // Ограничиваем размер кэша 150 последними якорями
-        let trimmed: [String: CachedSeedRecommendations]
-        if cache.count > 150 {
-            let newestKeys = cache.sorted { $0.value.cachedAt > $1.value.cachedAt }.prefix(150).map(\.key)
-            trimmed = cache.filter { newestKeys.contains($0.key) }
-        } else {
-            trimmed = cache
+        // Ограничиваем размер кэша 150 последними якорями и пишем в фоне (0 мс на MainActor)
+        let snapshot = cache
+        detailDiskQueue.async {
+            let trimmed: [String: CachedSeedRecommendations]
+            if snapshot.count > 150 {
+                let newestKeys = snapshot.sorted { $0.value.cachedAt > $1.value.cachedAt }.prefix(150).map(\.key)
+                trimmed = snapshot.filter { newestKeys.contains($0.key) }
+            } else {
+                trimmed = snapshot
+            }
+            guard let data = try? JSONEncoder().encode(trimmed) else { return }
+            try? data.write(to: recSeedsCacheURL, options: .atomic)
         }
-        guard let data = try? JSONEncoder().encode(trimmed) else { return }
-        try? data.write(to: recSeedsCacheURL, options: .atomic)
+    }
+
+    // MARK: - Дисковый кэш страниц тайтлов (TTL 24 ч, мгновенное открытие вкладок после перезапуска)
+
+    private struct DiskCachedDetail: Codable {
+        let cachedAt: Date
+        let detail: MediaDetail
+    }
+
+    nonisolated private static func detailDiskURL(for titleId: String) -> URL {
+        let safe = titleId.replacingOccurrences(of: "/", with: "_")
+        return detailCacheDir.appendingPathComponent("\(safe).json")
+    }
+
+    nonisolated private static func loadDetailFromDiskCache(titleId: String) -> MediaDetail? {
+        let url = detailDiskURL(for: titleId)
+        guard let data = try? Data(contentsOf: url),
+              let envelope = try? JSONDecoder().decode(DiskCachedDetail.self, from: data),
+              Date().timeIntervalSince(envelope.cachedAt) < 86_400 else {
+            return nil
+        }
+        return envelope.detail
+    }
+
+    nonisolated private static func saveDetailToDiskCache(_ detail: MediaDetail) {
+        let url = detailDiskURL(for: detail.item.id)
+        let envelope = DiskCachedDetail(cachedAt: Date(), detail: detail)
+        detailDiskQueue.async {
+            guard let data = try? JSONEncoder().encode(envelope) else { return }
+            try? data.write(to: url, options: .atomic)
+        }
     }
 }
 

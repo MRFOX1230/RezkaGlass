@@ -237,10 +237,17 @@ public final class TabManager: ObservableObject {
     public func applyUnreadUpdates(_ updates: [SeriesUpdateItem]) {
         let unseenCounts = Dictionary(grouping: updates.filter { !$0.isSeen }, by: \.titleId)
             .mapValues(\.count)
+        var changed = false
         for idx in tabs.indices {
-            tabs[idx].unreadUpdateCount = unseenCounts[tabs[idx].titleId] ?? 0
+            let newCount = unseenCounts[tabs[idx].titleId] ?? 0
+            if tabs[idx].unreadUpdateCount != newCount {
+                tabs[idx].unreadUpdateCount = newCount
+                changed = true
+            }
         }
-        save()
+        if changed {
+            save()
+        }
     }
 
     // MARK: - Persistence

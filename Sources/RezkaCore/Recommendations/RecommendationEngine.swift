@@ -174,26 +174,56 @@ public enum RecommendationEngine {
 
     // MARK: - Нормализация названий и корня франшизы
 
+    private static let normalizeNoiseRegex: NSRegularExpression = {
+        let combined = #"(?:\[[^\]]+\]|\(\d{4}\)|\b\d+(?:st|nd|rd|th)\s+season\b|\bseason\s*\d+\b|\bpart\s*\d+\b|\bcour\s*\d+\b|\bсезон\s*\d+\b|\bтв-\d+\b|\b(?:the\s+)?final\s+season\b|\b(?:ova|ona|special|movie)\b)"#
+        return try! NSRegularExpression(pattern: combined, options: [.caseInsensitive])
+    }()
+
+    private static let normalizeCache: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 8192
+        return cache
+    }()
+
     public static func normalizeTitle(_ raw: String) -> String {
-        var s = raw.lowercased()
-        let patterns = [
-            #"\[[^\]]+\]"#,
-            #"\(\d{4}\)"#,
-            #"\b\d+(st|nd|rd|th)\s+season\b"#,
-            #"\bseason\s*\d+\b"#,
-            #"\bpart\s*\d+\b"#,
-            #"\bcour\s*\d+\b"#,
-            #"\bсезон\s*\d+\b"#,
-            #"\bтв-\d+\b"#,
-            #"\b(the\s+)?final\s+season\b"#,
-            #"\b(ova|ona|special|movie)\b"#
-        ]
-        for p in patterns {
-            s = s.replacingOccurrences(of: p, with: " ", options: .regularExpression)
+        guard !raw.isEmpty else { return "" }
+        let cacheKey = raw as NSString
+        if let cached = normalizeCache.object(forKey: cacheKey) {
+            return cached as String
         }
-        s = s.replacingOccurrences(of: "ё", with: "е")
-        s = s.replacingOccurrences(of: #"[^\p{L}\p{N}]+"#, with: " ", options: .regularExpression)
-        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let lowered = raw.lowercased()
+        let fullRange = NSRange(location: 0, length: (lowered as NSString).length)
+        let stripped = normalizeNoiseRegex.stringByReplacingMatches(
+            in: lowered,
+            options: [],
+            range: fullRange,
+            withTemplate: " "
+        )
+
+        // Быстрый проход по Unicode-скалярам без повторной компиляции regex:
+        // заменяет ё→е и схлопывает любую пунктуацию/пробелы в одиночный пробел.
+        var out = String()
+        out.reserveCapacity(stripped.count)
+        var lastWasSpace = true
+        for scalar in stripped.unicodeScalars {
+            if scalar == "ё" {
+                out.unicodeScalars.append("е")
+                lastWasSpace = false
+            } else if CharacterSet.alphanumerics.contains(scalar) {
+                out.unicodeScalars.append(scalar)
+                lastWasSpace = false
+            } else if !lastWasSpace {
+                out.unicodeScalars.append(" ")
+                lastWasSpace = true
+            }
+        }
+        if out.last == " " {
+            out.removeLast()
+        }
+
+        normalizeCache.setObject(out as NSString, forKey: cacheKey)
+        return out
     }
 
     /// Извлекает «корень» франшизы для дедупликации сезонов/сиквелов (например,

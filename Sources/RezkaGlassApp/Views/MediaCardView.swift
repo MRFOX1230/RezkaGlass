@@ -160,9 +160,6 @@ struct MediaCardView: View, Equatable {
             }
             .padding(9)
         }
-        // Схлопываем ~12 вложенных слоёв карточки (постер + градиент + бейджи + кнопки) в 1 Metal-текстуру
-        // — сокращает число CoreAnimation-слоёв в ряду каталога с ~65 до 5 для 120Hz скролла без микростаттеров.
-        .drawingGroup(opaque: false)
     }
 }
 
