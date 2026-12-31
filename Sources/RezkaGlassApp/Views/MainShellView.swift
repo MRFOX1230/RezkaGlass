@@ -277,6 +277,7 @@ struct MainShellView: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var tabManager: TabManager
+    @LocalState private var visitedSections: Set<SidebarSection> = [.home]
 
     private var activePalette: ThemePalette {
         switch appState.config.appearance.themeMode {
@@ -318,44 +319,79 @@ struct MainShellView: View {
                         ZStack {
                             canvasBG.ignoresSafeArea()
 
-                            // Главную (CatalogGridView с полками и сеткой) держим прогретой в иерархии,
-                            // чтобы возврат на Главную из вкладок/разделов был мгновенным (<1 кадра) без пересоздания NSTableView.
-                            let showHome = (tabManager.activeTabID == nil && appState.selectedSection == .home)
+                            // Все посещённые разделы (Главная, История, Закладки, Обновления, Оценки, Загрузки, Настройки)
+                            // лениво прогреваются при первом входе и остаются в памяти в ZStack:
+                            // переключение между любыми разделами занимает <1 кадра и сохраняет позицию скролла!
+                            let activeSection: SidebarSection? = (tabManager.activeTabID == nil) ? appState.selectedSection : nil
+
                             CatalogGridView(
                                 title: appState.filter.contentType?.displayName ?? "Главная",
                                 items: appState.catalogItems,
                                 showFilters: true,
                                 isHomeMode: true
                             )
-                            .opacity(showHome ? 1 : 0)
-                            .allowsHitTesting(showHome)
-                            .zIndex(showHome ? 1 : 0)
+                            .background(canvasBG)
+                            .opacity(activeSection == .home ? 1 : 0)
+                            .allowsHitTesting(activeSection == .home)
+                            .zIndex(activeSection == .home ? 2 : 0)
+
+                            if visitedSections.contains(.updates) {
+                                LatestUpdatesView()
+                                    .background(canvasBG)
+                                    .opacity(activeSection == .updates ? 1 : 0)
+                                    .allowsHitTesting(activeSection == .updates)
+                                    .zIndex(activeSection == .updates ? 2 : 0)
+                            }
+
+                            if visitedSections.contains(.bookmarks) {
+                                BookmarksFoldersView()
+                                    .background(canvasBG)
+                                    .opacity(activeSection == .bookmarks ? 1 : 0)
+                                    .allowsHitTesting(activeSection == .bookmarks)
+                                    .zIndex(activeSection == .bookmarks ? 2 : 0)
+                            }
+
+                            if visitedSections.contains(.history) {
+                                WatchHistoryView()
+                                    .background(canvasBG)
+                                    .opacity(activeSection == .history ? 1 : 0)
+                                    .allowsHitTesting(activeSection == .history)
+                                    .zIndex(activeSection == .history ? 2 : 0)
+                            }
+
+                            if visitedSections.contains(.reactions) {
+                                ReactionsView()
+                                    .background(canvasBG)
+                                    .opacity(activeSection == .reactions ? 1 : 0)
+                                    .allowsHitTesting(activeSection == .reactions)
+                                    .zIndex(activeSection == .reactions ? 2 : 0)
+                            }
+
+                            if visitedSections.contains(.downloads) {
+                                DownloadsView()
+                                    .background(canvasBG)
+                                    .opacity(activeSection == .downloads ? 1 : 0)
+                                    .allowsHitTesting(activeSection == .downloads)
+                                    .zIndex(activeSection == .downloads ? 2 : 0)
+                            }
+
+                            if visitedSections.contains(.settings) {
+                                SettingsView()
+                                    .background(canvasBG)
+                                    .opacity(activeSection == .settings ? 1 : 0)
+                                    .allowsHitTesting(activeSection == .settings)
+                                    .zIndex(activeSection == .settings ? 2 : 0)
+                            }
 
                             if tabManager.activeTabID != nil {
                                 TitleDetailPlayerView()
                                     .background(canvasBG)
-                                    .zIndex(2)
-                            } else if appState.selectedSection != .home {
-                                Group {
-                                    switch appState.selectedSection {
-                                    case .home:
-                                        EmptyView()
-                                    case .updates:
-                                        LatestUpdatesView()
-                                    case .bookmarks:
-                                        BookmarksFoldersView()
-                                    case .history:
-                                        WatchHistoryView()
-                                    case .reactions:
-                                        ReactionsView()
-                                    case .downloads:
-                                        DownloadsView()
-                                    case .settings:
-                                        SettingsView()
-                                    }
-                                }
-                                .background(canvasBG)
-                                .zIndex(2)
+                                    .zIndex(3)
+                            }
+                        }
+                        .onChange(of: appState.selectedSection) { _, newSection in
+                            if !visitedSections.contains(newSection) {
+                                visitedSections.insert(newSection)
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)

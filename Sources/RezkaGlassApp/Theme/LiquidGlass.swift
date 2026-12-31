@@ -200,13 +200,55 @@ public struct LiquidGlassSurface: ViewModifier {
     }
 }
 
+/// Нативная подложка тёмного матового стекла (`Dark Aqua`) для поповеров плеера:
+/// принудительно переводит само окно `NSPopover` (включая стрелку и тень) в `NSAppearance.darkAqua`,
+/// чтобы даже в светлой теме macOS и поверх ярких сцен был настоящий размытый тёмный эффект стекла.
+public struct DarkAquaPopoverBackdrop: NSViewRepresentable {
+    public init() {}
+
+    public func makeNSView(context: Context) -> DarkPopoverEffectView {
+        let view = DarkPopoverEffectView()
+        view.material = .hudWindow
+        view.blendingMode = .behindWindow
+        view.state = .active
+        view.appearance = NSAppearance(named: .darkAqua)
+        return view
+    }
+
+    public func updateNSView(_ nsView: DarkPopoverEffectView, context: Context) {
+        nsView.applyDarkAppearance()
+    }
+
+    public final class DarkPopoverEffectView: NSVisualEffectView {
+        public override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            applyDarkAppearance()
+        }
+
+        func applyDarkAppearance() {
+            let dark = NSAppearance(named: .darkAqua)
+            if appearance != dark {
+                appearance = dark
+            }
+            if let win = window, win.appearance != dark {
+                win.appearance = dark
+            }
+        }
+    }
+}
+
 public extension View {
     func playerCinemaPopoverSurface() -> some View {
-        let cinemaBG = Color(red: 0.085, green: 0.095, blue: 0.125)
-        return self
+        self
             .foregroundStyle(.white)
-            .background(cinemaBG)
-            .presentationBackground(cinemaBG)
+            .background {
+                ZStack {
+                    DarkAquaPopoverBackdrop()
+                    Color(red: 0.05, green: 0.06, blue: 0.09).opacity(0.36)
+                }
+                .ignoresSafeArea()
+            }
+            .presentationBackground(.clear)
             .environment(\.colorScheme, .dark)
             .preferredColorScheme(.dark)
     }
@@ -373,6 +415,8 @@ private final class VerticalScrollForwarder {
     }
     private var entries: [ObjectIdentifier: Entry] = [:]
     private var monitor: Any?
+    private weak var lockedParentSV: NSScrollView?
+    private weak var lockedWindow: NSWindow?
 
     func register(horizontal: NSScrollView, parentVertical: NSScrollView) {
         // Очищаем протухшие ссылки на переиспользованные NSScrollView
@@ -381,30 +425,69 @@ private final class VerticalScrollForwarder {
         if monitor == nil {
             monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
                 guard let self else { return event }
+                guard let win = event.window else { return event }
+
+                // Если вертикальный жест начался над горизонтальной каруселью, доводим весь жест
+                // вместе с инерцией (momentumPhase) до того же родительского NSScrollView,
+                // чтобы при пролистывании карусели из-под курсора не возникало рывка при остановке.
+                if let locked = self.lockedParentSV, self.lockedWindow === win {
+                    if event.momentumPhase == .ended || event.momentumPhase == .cancelled || event.phase == .cancelled {
+                        self.lockedParentSV = nil
+                        self.lockedWindow = nil
+                        locked.scrollWheel(with: event)
+                        return nil
+                    }
+                    if event.phase == .began {
+                        // Новый жест — пересчитываем цель ниже
+                        self.lockedParentSV = nil
+                        self.lockedWindow = nil
+                    } else if abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX) || event.momentumPhase != [] {
+                        if !locked.isHiddenOrHasHiddenAncestor && Self.isEffectivelyVisible(locked) {
+                            locked.scrollWheel(with: event)
+                            return nil
+                        } else {
+                            self.lockedParentSV = nil
+                            self.lockedWindow = nil
+                        }
+                    }
+                }
+
                 // Быстрый выход: если жест горизонтальный — вообще ничего не проверяем
                 guard abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) else { return event }
-                guard let win = event.window else { return event }
+
                 let loc = event.locationInWindow
-                // КРИТИЧНО: проверяем реальный верхний видимый view под курсором через hitTest —
-                // скрытый под ZStack слой (например, прогретая Главная под вкладкой/Историей)
-                // НИКОГДА не сможет перехватить вертикальную прокрутку активной страницы!
-                guard let hitView = win.contentView?.hitTest(loc) else { return event }
+                // Сначала сверхбыстрая проверка координат (bounds.contains) — без дорогого hitTest на каждом кадре 120 Гц!
+                var candidate: (hsv: NSScrollView, psv: NSScrollView)?
                 for entry in self.entries.values {
                     guard let hsv = entry.horizontalSV,
                           let psv = entry.parentVerticalSV,
                           hsv.window === win,
                           !hsv.isHiddenOrHasHiddenAncestor,
-                          !psv.isHiddenOrHasHiddenAncestor,
-                          Self.isEffectivelyVisible(hsv),
-                          Self.isEffectivelyVisible(psv),
-                          hitView.isDescendant(of: hsv) else { continue }
+                          !psv.isHiddenOrHasHiddenAncestor else { continue }
                     let pt = hsv.convert(loc, from: nil)
-                    if hsv.bounds.contains(pt) {
-                        psv.scrollWheel(with: event)
-                        return nil
+                    if hsv.bounds.contains(pt),
+                       Self.isEffectivelyVisible(hsv),
+                       Self.isEffectivelyVisible(psv) {
+                        candidate = (hsv, psv)
+                        break
                     }
                 }
-                return event
+
+                guard let match = candidate else { return event }
+
+                // Точечный hitTest выполняем только если курсор действительно над видимой каруселью,
+                // чтобы скрытая под ZStack Главная никогда не перехватывала скролл активной вкладки/раздела.
+                guard let hitView = win.contentView?.hitTest(loc),
+                      hitView.isDescendant(of: match.hsv) else {
+                    return event
+                }
+
+                if event.phase == .began || event.phase == .changed {
+                    self.lockedParentSV = match.psv
+                    self.lockedWindow = win
+                }
+                match.psv.scrollWheel(with: event)
+                return nil
             }
         }
     }

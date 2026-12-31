@@ -184,35 +184,24 @@ struct CatalogGridView: View {
 
                     let _ = appState.titleReactionsVersion
                     ForEach(Array(rowChunks.enumerated()), id: \.element.id) { rowIndex, chunk in
-                        HStack(alignment: .top, spacing: 18) {
-                            ForEach(chunk.items) { item in
-                                MediaCardView(
-                                    item: item,
-                                    ratings: appState.ratingsByTitleId[item.id] ?? item.embeddedRatings,
-                                    onOpen: { appState.openInTab(item, activate: true) },
-                                    onOpenNewTab: { appState.openInTab(item, activate: false) },
-                                    palette: palette,
-                                    onQuickPreview: { appState.presentQuickPreview(for: item) },
-                                    bookmarkFolders: appState.bookmarkFolders,
-                                    onAddToFolder: { folder in appState.addCardItemToBookmarkFolder(item, folder: folder) },
-                                    isLiked: appState.isTitleLiked(item),
-                                    isDisliked: appState.isTitleDisliked(item),
-                                    onToggleLike: { appState.toggleLikeForTitle(item) },
-                                    onToggleDislike: { appState.toggleDislikeForTitle(item) },
-                                    fixedPosterHeight: 266
-                                )
-                                .equatable()
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 329)
-                            }
-                            if chunk.items.count < gridColumnCount {
-                                ForEach(0..<(gridColumnCount - chunk.items.count), id: \.self) { _ in
-                                    Color.clear
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: 329)
-                                }
-                            }
-                        }
+                        CatalogCardChunkRowView(
+                            chunkID: chunk.id,
+                            items: chunk.items,
+                            gridColumnCount: gridColumnCount,
+                            ratingsSnapshot: chunk.items.map { appState.ratingsByTitleId[$0.id] ?? $0.embeddedRatings },
+                            likedFlags: chunk.items.map { appState.isTitleLiked($0) },
+                            dislikedFlags: chunk.items.map { appState.isTitleDisliked($0) },
+                            bookmarkFoldersCount: appState.bookmarkFolders.count,
+                            palette: palette,
+                            onOpen: { item in appState.openInTab(item, activate: true) },
+                            onOpenNewTab: { item in appState.openInTab(item, activate: false) },
+                            onQuickPreview: { item in appState.presentQuickPreview(for: item) },
+                            bookmarkFolders: appState.bookmarkFolders,
+                            onAddToFolder: { item, folder in appState.addCardItemToBookmarkFolder(item, folder: folder) },
+                            onToggleLike: { item in appState.toggleLikeForTitle(item) },
+                            onToggleDislike: { item in appState.toggleDislikeForTitle(item) }
+                        )
+                        .equatable()
                         .listRowInsets(EdgeInsets(top: 9, leading: 26, bottom: 9, trailing: 26))
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
@@ -808,6 +797,67 @@ struct CatalogGridView: View {
         }
         .padding(14)
         .liquidGlass(cornerRadius: 12, material: .hudWindow, tintOpacity: 0.06)
+    }
+}
+
+private struct CatalogCardChunkRowView: View, Equatable {
+    let chunkID: String
+    let items: [MediaItem]
+    let gridColumnCount: Int
+    let ratingsSnapshot: [RatingPair?]
+    let likedFlags: [Bool]
+    let dislikedFlags: [Bool]
+    let bookmarkFoldersCount: Int
+    let palette: ThemePalette
+    let onOpen: (MediaItem) -> Void
+    let onOpenNewTab: (MediaItem) -> Void
+    let onQuickPreview: (MediaItem) -> Void
+    let bookmarkFolders: [BookmarkFolder]
+    let onAddToFolder: (MediaItem, BookmarkFolder) -> Void
+    let onToggleLike: (MediaItem) -> Void
+    let onToggleDislike: (MediaItem) -> Void
+
+    static func == (lhs: CatalogCardChunkRowView, rhs: CatalogCardChunkRowView) -> Bool {
+        lhs.chunkID == rhs.chunkID
+            && lhs.gridColumnCount == rhs.gridColumnCount
+            && lhs.items.count == rhs.items.count
+            && lhs.ratingsSnapshot == rhs.ratingsSnapshot
+            && lhs.likedFlags == rhs.likedFlags
+            && lhs.dislikedFlags == rhs.dislikedFlags
+            && lhs.bookmarkFoldersCount == rhs.bookmarkFoldersCount
+            && lhs.palette.isDark == rhs.palette.isDark
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 18) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                MediaCardView(
+                    item: item,
+                    ratings: idx < ratingsSnapshot.count ? ratingsSnapshot[idx] : item.embeddedRatings,
+                    onOpen: { onOpen(item) },
+                    onOpenNewTab: { onOpenNewTab(item) },
+                    palette: palette,
+                    onQuickPreview: { onQuickPreview(item) },
+                    bookmarkFolders: bookmarkFolders,
+                    onAddToFolder: { folder in onAddToFolder(item, folder) },
+                    isLiked: idx < likedFlags.count ? likedFlags[idx] : false,
+                    isDisliked: idx < dislikedFlags.count ? dislikedFlags[idx] : false,
+                    onToggleLike: { onToggleLike(item) },
+                    onToggleDislike: { onToggleDislike(item) },
+                    fixedPosterHeight: 266
+                )
+                .equatable()
+                .frame(maxWidth: .infinity)
+                .frame(height: 329)
+            }
+            if items.count < gridColumnCount {
+                ForEach(0..<(gridColumnCount - items.count), id: \.self) { _ in
+                    Color.clear
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 329)
+                }
+            }
+        }
     }
 }
 
