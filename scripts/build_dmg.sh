@@ -10,95 +10,97 @@ VOL_NAME="RezkaGlass ${VERSION}"
 APP_PATH="$PROJECT_DIR/build/RezkaGlass.app"
 DMG_NAME="RezkaGlass-${VERSION}-arm64.dmg"
 DMG_PATH="$PROJECT_DIR/build/$DMG_NAME"
-RW_DMG_PATH="$PROJECT_DIR/build/RezkaGlass-${VERSION}-rw.dmg"
-STAGING_DIR="$PROJECT_DIR/build/dmg_staging"
-MOUNT_DIR="/Volumes/${VOL_NAME}"
+BG_PATH="$PROJECT_DIR/build/dmg_bg_${VERSION}.png"
+SETTINGS_PATH="$PROJECT_DIR/build/dmg_settings_${VERSION}.py"
+ICON_PATH="$PROJECT_DIR/Resources/AppIcon.icns"
 
 if [ ! -d "$APP_PATH" ]; then
     echo "▸ RezkaGlass.app не найден — запускаю bundle_app.sh..."
     "$SCRIPT_DIR/bundle_app.sh"
 fi
 
-echo "▸ Подготовка стильного DMG ($DMG_NAME)..."
-# Размонтируем предыдущий том с таким же именем, если остался
-if [ -d "$MOUNT_DIR" ]; then
-    hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 || true
+# Размонтируем все возможные копии тома с таким же именем
+for existing in /Volumes/"${VOL_NAME}"*(N); do
+    if [ -d "$existing" ]; then
+        hdiutil detach "$existing" -force >/dev/null 2>&1 || true
+    fi
+done
+
+rm -f "$DMG_PATH" "$BG_PATH" "$SETTINGS_PATH"
+
+echo "▸ Генерация Retina-фона установщика..."
+swift "$SCRIPT_DIR/generate_dmg_bg.swift" "$BG_PATH" "$VERSION"
+
+# Убеждаемся, что dmgbuild установлен
+if ! python3 -c "import dmgbuild" >/dev/null 2>&1; then
+    echo "▸ Установка dmgbuild (Python)..."
+    python3 -m pip install --user --quiet dmgbuild
 fi
 
-rm -rf "$STAGING_DIR" "$DMG_PATH" "$RW_DMG_PATH"
-mkdir -p "$STAGING_DIR/.background"
+cat > "$SETTINGS_PATH" <<PY
+files = [r"${APP_PATH}"]
+symlinks = {"Applications": "/Applications"}
+icon_locations = {
+    "RezkaGlass.app": (185, 215),
+    "Applications": (475, 215),
+}
+background = r"${BG_PATH}"
+window_rect = ((220, 420), (660, 420))
+default_view = "icon-view"
+show_status_bar = False
+show_tab_view = False
+show_toolbar = False
+show_pathbar = False
+show_sidebar = False
+arrange_by = None
+grid_offset = (0, 0)
+grid_spacing = 100
+scroll_position = (0, 0)
+label_pos = "bottom"
+text_size = 13
+icon_size = 128
+format = "UDZO"
+compression_level = 9
+if __import__("os").path.exists(r"${ICON_PATH}"):
+    icon = r"${ICON_PATH}"
+PY
 
-cp -R "$APP_PATH" "$STAGING_DIR/RezkaGlass.app"
-ln -s /Applications "$STAGING_DIR/Applications"
+echo "▸ Сборка оформленного DMG ($DMG_NAME) через dmgbuild..."
+python3 -m dmgbuild -s "$SETTINGS_PATH" "$VOL_NAME" "$DMG_PATH"
 
-# Генерируем Retina @2x фон окна установщика (660×420 pt / 1320×840 px)
-swift "$SCRIPT_DIR/generate_dmg_bg.swift" "$STAGING_DIR/.background/dmg_bg.png" "$VERSION"
+rm -f "$BG_PATH" "$SETTINGS_PATH"
 
-# Иконка самого DMG-тома
-if [ -f "$PROJECT_DIR/Resources/AppIcon.icns" ]; then
-    cp "$PROJECT_DIR/Resources/AppIcon.icns" "$STAGING_DIR/.VolumeIcon.icns"
-fi
+# Автопроверка .DS_Store внутри собранного DMG
+python3 - "$DMG_PATH" <<'PY'
+import sys, subprocess, plistlib, re, tempfile, os
+dmg = sys.argv[1]
+mp = tempfile.mkdtemp(prefix="rezka_dmg_verify_")
+try:
+    subprocess.run(["hdiutil", "attach", dmg, "-nobrowse", "-noautoopen", "-readonly", "-mountpoint", mp],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    data = open(os.path.join(mp, ".DS_Store"), "rb").read()
+    icvp = None
+    for m in re.finditer(b"bplist00", data):
+        start = m.start()
+        for end in range(start + 32, min(len(data), start + 16384)):
+            try:
+                obj = plistlib.loads(data[start:end])
+                if isinstance(obj, dict) and "iconSize" in obj:
+                    icvp = obj
+                    break
+            except Exception:
+                pass
+    has_pbbk = b"pBBk" in data
+    has_alias = bool(icvp and "backgroundImageAlias" in icvp)
+    print(f"▸ .DS_Store проверен: iconSize={icvp.get('iconSize') if icvp else None}, backgroundType={icvp.get('backgroundType') if icvp else None}, alias={has_alias}, pBBk={has_pbbk}")
+    if not icvp or icvp.get("iconSize") != 128.0 or icvp.get("backgroundType") != 2 or not (has_alias or has_pbbk):
+        sys.exit("ERROR: .DS_Store не содержит фон или размер иконок 128!")
+finally:
+    subprocess.run(["hdiutil", "detach", mp, "-force"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        os.rmdir(mp)
+    except OSError:
+        pass
+PY
 
-# 1. Создаём временный read-write образ
-hdiutil create \
-    -volname "$VOL_NAME" \
-    -srcfolder "$STAGING_DIR" \
-    -ov \
-    -format UDRW \
-    -fs HFS+ \
-    "$RW_DMG_PATH" >/dev/null
-
-rm -rf "$STAGING_DIR"
-
-# 2. Монтируем и настраиваем окно Finder (.DS_Store)
-hdiutil attach "$RW_DMG_PATH" -readwrite -noverify -noautoopen >/dev/null
-sleep 1
-
-# Включаем пользовательскую иконку тома (если доступен SetFile)
-if [ -f "$MOUNT_DIR/.VolumeIcon.icns" ] && command -v SetFile >/dev/null 2>&1; then
-    SetFile -a C "$MOUNT_DIR" || true
-fi
-
-# Скрываем служебную папку .background
-chflags hidden "$MOUNT_DIR/.background" 2>/dev/null || true
-
-echo "▸ Настройка оформления окна Finder..."
-osascript <<APPLESCRIPT
-tell application "Finder"
-    tell disk "${VOL_NAME}"
-        open
-        delay 0.8
-        set current view of container window to icon view
-        set toolbar visible of container window to false
-        set statusbar visible of container window to false
-        set the bounds of container window to {220, 140, 880, 588}
-        set viewOptions to the icon view options of container window
-        set arrangement of viewOptions to not arranged
-        set icon size of viewOptions to 128
-        set text size of viewOptions to 13
-        set label position of viewOptions to bottom
-        set background picture of viewOptions to file ".background:dmg_bg.png"
-        set position of item "RezkaGlass.app" of container window to {185, 215}
-        set position of item "Applications" of container window to {475, 215}
-        close
-        open
-        update without registering applications
-        delay 1.5
-        close
-    end tell
-end tell
-APPLESCRIPT
-
-sync
-sleep 1
-hdiutil detach "$MOUNT_DIR" -force >/dev/null
-
-# 3. Конвертируем в сжатый финальный DMG
-hdiutil convert "$RW_DMG_PATH" \
-    -format UDZO \
-    -imagekey zlib-level=9 \
-    -ov \
-    -o "$DMG_PATH" >/dev/null
-
-rm -f "$RW_DMG_PATH"
 echo "✔ Готово: $DMG_PATH ($(du -h "$DMG_PATH" | awk '{print $1}'))"
