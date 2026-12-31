@@ -430,12 +430,21 @@ public final class AppState: ObservableObject {
                 self.cancelNextEpisodeCountdown()
                 self.streamDiagnosis = nil
                 self.triedFallbackURLs.removeAll()
-                if newTabID == nil && self.isPlayerFullscreen {
-                    self.exitPlayerFullscreen()
-                }
-                // При переходе в Каталог / Историю / Закладки (newTabID == nil) НЕ ставим плеер на паузу:
-                // если тайтл играл — продолжает работать в фоне; если был на паузе — остаётся на паузе.
-                if let newTabID, let session = self.tabManager.tabs.first(where: { $0.id == newTabID }) {
+                if newTabID == nil {
+                    if self.isPlayerFullscreen {
+                        self.exitPlayerFullscreen()
+                    }
+                    // При уходе из вкладки видео в любой другой раздел/область (Главная, История, Закладки, Настройки и т.д.)
+                    // ставим видео на паузу, если оно играет и НЕ находится в режиме «Картинка в картинке» (PiP).
+                    if !self.isPiPMode && self.player.isPlaying {
+                        self.player.setPaused(true)
+                    }
+                } else if let session = self.tabManager.tabs.first(where: { $0.id == newTabID }) {
+                    if let prevLoaded = self.loadedPlayerTabID,
+                       prevLoaded != newTabID,
+                       !self.isPiPMode && self.player.isPlaying {
+                        self.player.setPaused(true)
+                    }
                     self.rehydrateActiveTab(session)
                 }
             }
@@ -599,12 +608,17 @@ public final class AppState: ObservableObject {
             isPiPMode = false
             pipWindowController?.hide()
             pipWindowController = nil
-            if pausePlayback {
-                player.setPaused(true)
-            }
             if restoreMainWindow && wasActive {
+                if tabManager.activeTabID == nil,
+                   let loadedID = loadedPlayerTabID,
+                   tabManager.tabs.contains(where: { $0.id == loadedID }) {
+                    tabManager.selectTab(id: loadedID)
+                }
                 NSApp.activate(ignoringOtherApps: true)
                 resolveHostWindow()?.makeKeyAndOrderFront(nil)
+            }
+            if pausePlayback || (tabManager.activeTabID == nil && player.isPlaying) {
+                player.setPaused(true)
             }
         }
     }

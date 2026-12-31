@@ -90,37 +90,38 @@ struct LatestUpdatesView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .padding(.top, 90)
             } else {
-                List {
-                    ForEach(orderedDates, id: \.self) { date in
-                        HStack(spacing: 8) {
-                            Image(systemName: "calendar")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(palette.accent)
-                            Text(date.uppercased())
-                                .font(.system(size: 12, weight: .bold))
-                                .tracking(0.6)
-                                .foregroundStyle(palette.secondaryText)
-                            Spacer()
-                            Text("\((grouped[date] ?? []).count)")
-                                .font(.system(size: 11, weight: .bold, design: .rounded))
-                                .foregroundStyle(palette.mutedText)
-                        }
-                        .padding(.top, 10)
-                        .padding(.bottom, 4)
-                        .listRowInsets(EdgeInsets(top: 0, leading: 26, bottom: 0, trailing: 26))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(orderedDates, id: \.self) { date in
+                            HStack(spacing: 8) {
+                                Image(systemName: "calendar")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(palette.accent)
+                                Text(date.uppercased())
+                                    .font(.system(size: 12, weight: .bold))
+                                    .tracking(0.6)
+                                    .foregroundStyle(palette.secondaryText)
+                                Spacer()
+                                Text("\((grouped[date] ?? []).count)")
+                                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                                    .foregroundStyle(palette.mutedText)
+                            }
+                            .padding(.top, 10)
+                            .padding(.bottom, 2)
 
-                        ForEach(grouped[date] ?? []) { update in
-                            updateRow(update)
-                                .listRowInsets(EdgeInsets(top: 4, leading: 26, bottom: 4, trailing: 26))
-                                .listRowSeparator(.hidden)
-                                .listRowBackground(Color.clear)
+                            ForEach(grouped[date] ?? []) { update in
+                                updateRow(update)
+                            }
                         }
                     }
+                    .padding(.horizontal, 26)
+                    .padding(.bottom, 24)
+                    .background(
+                        VerticalScrollElasticityLock()
+                            .frame(width: 0, height: 0)
+                            .allowsHitTesting(false)
+                    )
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
             }
         }
         .task {

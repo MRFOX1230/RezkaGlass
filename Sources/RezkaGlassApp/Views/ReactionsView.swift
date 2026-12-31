@@ -102,45 +102,50 @@ struct ReactionsView: View {
                 .padding(.top, 90)
             } else {
                 let rowChunks = chunkReactions(items, columns: gridColumnCount)
-                List {
-                    ForEach(rowChunks) { chunk in
-                        HStack(alignment: .top, spacing: 18) {
-                            ForEach(chunk.items) { entry in
-                                StoredReactionCardView(
-                                    entry: entry,
-                                    isLiked: selectedTab == .liked,
-                                    userScore: entry.rezkaItem.flatMap { appState.userVotedScoresByTitleId[$0.id] },
-                                    palette: palette,
-                                    onOpen: {
-                                        let openInBg = NSEvent.modifierFlags.contains(.command)
-                                        appState.openStoredReactionTitle(entry, activate: !openInBg)
-                                    },
-                                    onToggleLike: {
-                                        appState.toggleLikeForStoredReaction(entry)
-                                    },
-                                    onToggleDislike: {
-                                        appState.toggleDislikeForStoredReaction(entry)
+                ScrollView(.vertical, showsIndicators: true) {
+                    LazyVStack(spacing: 18) {
+                        ForEach(rowChunks) { chunk in
+                            HStack(alignment: .top, spacing: 18) {
+                                ForEach(chunk.items) { entry in
+                                    StoredReactionCardView(
+                                        entry: entry,
+                                        isLiked: selectedTab == .liked,
+                                        userScore: entry.rezkaItem.flatMap { appState.userVotedScoresByTitleId[$0.id] },
+                                        palette: palette,
+                                        onOpen: {
+                                            let openInBg = NSEvent.modifierFlags.contains(.command)
+                                            appState.openStoredReactionTitle(entry, activate: !openInBg)
+                                        },
+                                        onToggleLike: {
+                                            appState.toggleLikeForStoredReaction(entry)
+                                        },
+                                        onToggleDislike: {
+                                            appState.toggleDislikeForStoredReaction(entry)
+                                        }
+                                    )
+                                    .equatable()
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 318)
+                                }
+                                if chunk.items.count < gridColumnCount {
+                                    ForEach(0..<(gridColumnCount - chunk.items.count), id: \.self) { _ in
+                                        Color.clear
+                                            .frame(maxWidth: .infinity)
+                                            .frame(height: 318)
                                     }
-                                )
-                                .equatable()
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 318)
-                            }
-                            if chunk.items.count < gridColumnCount {
-                                ForEach(0..<(gridColumnCount - chunk.items.count), id: \.self) { _ in
-                                    Color.clear
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: 318)
                                 }
                             }
                         }
-                        .listRowInsets(EdgeInsets(top: 9, leading: 26, bottom: 9, trailing: 26))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
                     }
+                    .padding(.horizontal, 26)
+                    .padding(.top, 6)
+                    .padding(.bottom, 26)
+                    .background(
+                        VerticalScrollElasticityLock()
+                            .frame(width: 0, height: 0)
+                            .allowsHitTesting(false)
+                    )
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
             }
         }
         .background(

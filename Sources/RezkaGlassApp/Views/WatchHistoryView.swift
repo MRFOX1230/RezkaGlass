@@ -131,92 +131,86 @@ private struct WatchHistoryListContentView: View, Equatable {
     }
 
     var body: some View {
-        List {
-            if !serverWatchHistory.isEmpty {
-                Text("Синхронизировано с серверов HDRezka (\(serverWatchHistory.count))")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(palette.primaryText)
-                    .padding(.bottom, 4)
-                    .listRowInsets(EdgeInsets(top: 6, leading: 26, bottom: 4, trailing: 26))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-
-                ForEach(serverWatchHistory) { entry in
-                    ServerHistoryRowView(
-                        entry: entry,
-                        ratings: appState.ratingsByTitleId[entry.item.id] ?? entry.item.embeddedRatings,
-                        palette: palette,
-                        onOpenDetail: {
-                            appState.openServerHistoryEntry(entry, autoPlay: false, enterFullscreen: false)
-                        },
-                        onOpenInBackgroundTab: {
-                            appState.openInTab(entry.item, activate: false)
-                        },
-                        onRemove: {
-                            appState.removeServerHistoryEntry(entry)
-                        },
-                        onContinueFullscreen: {
-                            appState.openServerHistoryEntry(entry, autoPlay: true, enterFullscreen: true)
-                        }
-                    )
-                    .equatable()
-                    .listRowInsets(EdgeInsets(top: 5, leading: 26, bottom: 5, trailing: 26))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                }
-            }
-
-            if !continueWatching.isEmpty {
-                Text("Недавний прогресс на этом Mac")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(palette.primaryText)
-                    .padding(.top, serverWatchHistory.isEmpty ? 0 : 14)
-                    .padding(.bottom, 4)
-                    .listRowInsets(EdgeInsets(top: 6, leading: 26, bottom: 4, trailing: 26))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-
-                ForEach(continueWatching) { record in
-                    LocalProgressRowView(
-                        record: record,
-                        palette: palette,
-                        onOpenDetail: {
-                            appState.resumeProgress(record, autoPlay: false, enterFullscreen: false)
-                        },
-                        onRemove: {
-                            appState.removeLocalContinueWatching(record)
-                        },
-                        onContinueFullscreen: {
-                            appState.resumeProgress(record, autoPlay: true, enterFullscreen: true)
-                        }
-                    )
-                    .equatable()
-                    .listRowInsets(EdgeInsets(top: 5, leading: 26, bottom: 5, trailing: 26))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                }
-            }
-
-            if serverWatchHistory.isEmpty && continueWatching.isEmpty && !isLoadingHistory {
-                VStack(spacing: 12) {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 38, weight: .light))
-                        .foregroundStyle(palette.mutedText)
-                    Text("История просмотров пуста")
+        ScrollView(.vertical, showsIndicators: true) {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                if !serverWatchHistory.isEmpty {
+                    Text("Синхронизировано с серверов HDRezka (\(serverWatchHistory.count))")
                         .font(.system(size: 18, weight: .bold))
                         .foregroundStyle(palette.primaryText)
-                    Text("Войдите в аккаунт HDRezka или начните просмотр любого фильма или сериала.")
-                        .font(.system(size: 14))
-                        .foregroundStyle(palette.secondaryText)
+                        .padding(.top, 6)
+                        .padding(.bottom, 4)
+
+                    ForEach(serverWatchHistory) { entry in
+                        ServerHistoryRowView(
+                            entry: entry,
+                            ratings: appState.ratingsByTitleId[entry.item.id] ?? entry.item.embeddedRatings,
+                            palette: palette,
+                            onOpenDetail: {
+                                appState.openServerHistoryEntry(entry, autoPlay: false, enterFullscreen: false)
+                            },
+                            onOpenInBackgroundTab: {
+                                appState.openInTab(entry.item, activate: false)
+                            },
+                            onRemove: {
+                                appState.removeServerHistoryEntry(entry)
+                            },
+                            onContinueFullscreen: {
+                                appState.openServerHistoryEntry(entry, autoPlay: true, enterFullscreen: true)
+                            }
+                        )
+                        .equatable()
+                    }
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.top, 70)
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
+
+                if !continueWatching.isEmpty {
+                    Text("Недавний прогресс на этом Mac")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(palette.primaryText)
+                        .padding(.top, serverWatchHistory.isEmpty ? 6 : 16)
+                        .padding(.bottom, 4)
+
+                    ForEach(continueWatching) { record in
+                        LocalProgressRowView(
+                            record: record,
+                            palette: palette,
+                            onOpenDetail: {
+                                appState.resumeProgress(record, autoPlay: false, enterFullscreen: false)
+                            },
+                            onRemove: {
+                                appState.removeLocalContinueWatching(record)
+                            },
+                            onContinueFullscreen: {
+                                appState.resumeProgress(record, autoPlay: true, enterFullscreen: true)
+                            }
+                        )
+                        .equatable()
+                    }
+                }
+
+                if serverWatchHistory.isEmpty && continueWatching.isEmpty && !isLoadingHistory {
+                    VStack(spacing: 12) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 38, weight: .light))
+                            .foregroundStyle(palette.mutedText)
+                        Text("История просмотров пуста")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundStyle(palette.primaryText)
+                        Text("Войдите в аккаунт HDRezka или начните просмотр любого фильма или сериала.")
+                            .font(.system(size: 14))
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 70)
+                }
             }
+            .padding(.horizontal, 26)
+            .padding(.bottom, 24)
+            .background(
+                VerticalScrollElasticityLock()
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+            )
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
     }
 }
 

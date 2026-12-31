@@ -182,23 +182,22 @@ struct BookmarksFoldersView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .padding(.top, 80)
             } else if appState.isLoadingBookmarks && appState.bookmarks.isEmpty {
-                List {
-                    ForEach(0..<2, id: \.self) { _ in
-                        HStack(spacing: 18) {
-                            ForEach(0..<gridColumnCount, id: \.self) { _ in
-                                Color.gray.opacity(0.14)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 266)
-                                    .cornerRadius(13)
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 16) {
+                        ForEach(0..<2, id: \.self) { _ in
+                            HStack(spacing: 18) {
+                                ForEach(0..<gridColumnCount, id: \.self) { _ in
+                                    Color.gray.opacity(0.14)
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 266)
+                                        .cornerRadius(13)
+                                }
                             }
                         }
-                        .listRowInsets(EdgeInsets(top: 8, leading: 26, bottom: 8, trailing: 26))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
                     }
+                    .padding(.horizontal, 26)
+                    .padding(.vertical, 8)
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
             } else if appState.bookmarks.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "folder")
@@ -218,74 +217,77 @@ struct BookmarksFoldersView: View {
             } else {
                 let rowChunks = chunkBookmarks(appState.bookmarks, columns: gridColumnCount)
                 let _ = appState.titleReactionsVersion
-                List {
-                    ForEach(Array(rowChunks.enumerated()), id: \.element.id) { rowIndex, chunk in
-                        HStack(alignment: .top, spacing: 18) {
-                            ForEach(chunk.items) { item in
-                                MediaCardView(
-                                    item: item,
-                                    ratings: appState.ratingsByTitleId[item.id] ?? item.embeddedRatings,
-                                    onOpen: { appState.openInTab(item, activate: true) },
-                                    onOpenNewTab: { appState.openInTab(item, activate: false) },
-                                    palette: palette,
-                                    onQuickPreview: { appState.presentQuickPreview(for: item) },
-                                    bookmarkFolders: appState.bookmarkFolders,
-                                    currentBookmarkFolder: appState.selectedBookmarkFolder,
-                                    onMoveToFolder: { target in Task { await appState.moveBookmarkItem(item, to: target) } },
-                                    onRemoveFromCurrentFolder: { Task { await appState.removeBookmarkFromCurrentFolder(item) } },
-                                    isLiked: appState.isTitleLiked(item),
-                                    isDisliked: appState.isTitleDisliked(item),
-                                    onToggleLike: { appState.toggleLikeForTitle(item) },
-                                    onToggleDislike: { appState.toggleDislikeForTitle(item) },
-                                    fixedPosterHeight: 266,
-                                    enableContextMenu: true
-                                )
-                                .equatable()
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 329)
-                            }
-                            if chunk.items.count < gridColumnCount {
-                                ForEach(0..<(gridColumnCount - chunk.items.count), id: \.self) { _ in
-                                    Color.clear
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: 329)
+                ScrollView(.vertical, showsIndicators: true) {
+                    LazyVStack(spacing: 18) {
+                        ForEach(Array(rowChunks.enumerated()), id: \.element.id) { rowIndex, chunk in
+                            HStack(alignment: .top, spacing: 18) {
+                                ForEach(chunk.items) { item in
+                                    MediaCardView(
+                                        item: item,
+                                        ratings: appState.ratingsByTitleId[item.id] ?? item.embeddedRatings,
+                                        onOpen: { appState.openInTab(item, activate: true) },
+                                        onOpenNewTab: { appState.openInTab(item, activate: false) },
+                                        palette: palette,
+                                        onQuickPreview: { appState.presentQuickPreview(for: item) },
+                                        bookmarkFolders: appState.bookmarkFolders,
+                                        currentBookmarkFolder: appState.selectedBookmarkFolder,
+                                        onMoveToFolder: { target in Task { await appState.moveBookmarkItem(item, to: target) } },
+                                        onRemoveFromCurrentFolder: { Task { await appState.removeBookmarkFromCurrentFolder(item) } },
+                                        isLiked: appState.isTitleLiked(item),
+                                        isDisliked: appState.isTitleDisliked(item),
+                                        onToggleLike: { appState.toggleLikeForTitle(item) },
+                                        onToggleDislike: { appState.toggleDislikeForTitle(item) },
+                                        fixedPosterHeight: 266,
+                                        enableContextMenu: true
+                                    )
+                                    .equatable()
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 329)
+                                }
+                                if chunk.items.count < gridColumnCount {
+                                    ForEach(0..<(gridColumnCount - chunk.items.count), id: \.self) { _ in
+                                        Color.clear
+                                            .frame(maxWidth: .infinity)
+                                            .frame(height: 329)
+                                    }
                                 }
                             }
-                        }
-                        .listRowInsets(EdgeInsets(top: 9, leading: 26, bottom: 9, trailing: 26))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                        .onAppear {
-                            if rowIndex >= max(0, rowChunks.count - 2) && appState.hasMoreBookmarkPages && !appState.isLoadingMoreBookmarks {
-                                Task { await appState.loadMoreBookmarks() }
-                            }
-                        }
-                    }
-
-                    if appState.isLoadingMoreBookmarks || appState.hasMoreBookmarkPages {
-                        HStack(spacing: 10) {
-                            Spacer()
-                            if appState.isLoadingMoreBookmarks {
-                                ProgressView().controlSize(.small)
-                                Text("Загрузка закладок…")
-                                    .font(.system(size: 13.5))
-                                    .foregroundStyle(palette.secondaryText)
-                            } else {
-                                Button("Загрузить ещё") {
+                            .onAppear {
+                                if rowIndex >= max(0, rowChunks.count - 2) && appState.hasMoreBookmarkPages && !appState.isLoadingMoreBookmarks {
                                     Task { await appState.loadMoreBookmarks() }
                                 }
-                                .buttonStyle(.bordered)
                             }
-                            Spacer()
                         }
-                        .frame(height: 52)
-                        .listRowInsets(EdgeInsets(top: 6, leading: 26, bottom: 26, trailing: 26))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
+
+                        if appState.isLoadingMoreBookmarks || appState.hasMoreBookmarkPages {
+                            HStack(spacing: 10) {
+                                Spacer()
+                                if appState.isLoadingMoreBookmarks {
+                                    ProgressView().controlSize(.small)
+                                    Text("Загрузка закладок…")
+                                        .font(.system(size: 13.5))
+                                        .foregroundStyle(palette.secondaryText)
+                                } else {
+                                    Button("Загрузить ещё") {
+                                        Task { await appState.loadMoreBookmarks() }
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                                Spacer()
+                            }
+                            .frame(height: 52)
+                            .padding(.top, 6)
+                        }
                     }
+                    .padding(.horizontal, 26)
+                    .padding(.top, 4)
+                    .padding(.bottom, 26)
+                    .background(
+                        VerticalScrollElasticityLock()
+                            .frame(width: 0, height: 0)
+                            .allowsHitTesting(false)
+                    )
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
             }
         }
         .background(

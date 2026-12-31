@@ -263,6 +263,7 @@ public struct CachedPosterView: View, Equatable {
 
     @LocalState private var image: NSImage?
     @LocalState private var loadedURL: URL?
+    @LocalState private var loadTask: Task<Void, Never>?
 
     public init(url: URL?, title: String, cornerRadius: CGFloat = 13) {
         self.url = url
@@ -294,10 +295,16 @@ public struct CachedPosterView: View, Equatable {
                     .onAppear {
                         triggerLoadIfNeeded()
                     }
+                    .onDisappear {
+                        loadTask?.cancel()
+                        loadTask = nil
+                    }
             }
         }
         .modifier(OptionalCornerClip(cornerRadius: cornerRadius))
         .onChange(of: url) { _, newURL in
+            loadTask?.cancel()
+            loadTask = nil
             guard let newURL else {
                 image = nil
                 loadedURL = nil
@@ -321,8 +328,10 @@ public struct CachedPosterView: View, Equatable {
             loadedURL = targetURL
             return
         }
-        Task {
+        loadTask?.cancel()
+        loadTask = Task {
             let loaded = await PosterImageCache.shared.image(for: targetURL)
+            guard !Task.isCancelled else { return }
             if self.url == targetURL, let loaded {
                 self.image = loaded
                 self.loadedURL = targetURL

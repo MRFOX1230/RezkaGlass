@@ -72,47 +72,42 @@ struct DownloadsView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .padding(.top, 90)
             } else {
-                List {
-                    if !activeTitleIds.isEmpty {
-                        Text("ЗАГРУЖАЮТСЯ СЕЙЧАС")
-                            .font(.system(size: 11.5, weight: .bold))
-                            .tracking(0.6)
-                            .foregroundStyle(palette.accent)
-                            .padding(.top, 6)
-                            .padding(.bottom, 4)
-                            .listRowInsets(EdgeInsets(top: 0, leading: 26, bottom: 0, trailing: 26))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
+                ScrollView(.vertical, showsIndicators: true) {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        if !activeTitleIds.isEmpty {
+                            Text("ЗАГРУЖАЮТСЯ СЕЙЧАС")
+                                .font(.system(size: 11.5, weight: .bold))
+                                .tracking(0.6)
+                                .foregroundStyle(palette.accent)
+                                .padding(.top, 6)
+                                .padding(.bottom, 2)
 
-                        ForEach(activeTitleIds, id: \.self) { titleId in
-                            activeTitleDownloadRow(titleId: titleId)
-                                .listRowInsets(EdgeInsets(top: 5, leading: 26, bottom: 5, trailing: 26))
-                                .listRowSeparator(.hidden)
-                                .listRowBackground(Color.clear)
+                            ForEach(activeTitleIds, id: \.self) { titleId in
+                                activeTitleDownloadRow(titleId: titleId)
+                            }
+                        }
+
+                        if !completedOnly.isEmpty {
+                            Text("УСТАНОВЛЕННЫЕ ОФЛАЙН")
+                                .font(.system(size: 11.5, weight: .bold))
+                                .tracking(0.6)
+                                .foregroundStyle(palette.secondaryText)
+                                .padding(.top, activeTitleIds.isEmpty ? 6 : 16)
+                                .padding(.bottom, 2)
+
+                            ForEach(completedOnly) { record in
+                                offlineTitleRow(record: record)
+                            }
                         }
                     }
-
-                    if !completedOnly.isEmpty {
-                        Text("УСТАНОВЛЕННЫЕ ОФЛАЙН")
-                            .font(.system(size: 11.5, weight: .bold))
-                            .tracking(0.6)
-                            .foregroundStyle(palette.secondaryText)
-                            .padding(.top, activeTitleIds.isEmpty ? 6 : 16)
-                            .padding(.bottom, 4)
-                            .listRowInsets(EdgeInsets(top: 0, leading: 26, bottom: 0, trailing: 26))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-
-                        ForEach(completedOnly) { record in
-                            offlineTitleRow(record: record)
-                                .listRowInsets(EdgeInsets(top: 5, leading: 26, bottom: 5, trailing: 26))
-                                .listRowSeparator(.hidden)
-                                .listRowBackground(Color.clear)
-                        }
-                    }
+                    .padding(.horizontal, 26)
+                    .padding(.bottom, 24)
+                    .background(
+                        VerticalScrollElasticityLock()
+                            .frame(width: 0, height: 0)
+                            .allowsHitTesting(false)
+                    )
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
             }
         }
     }

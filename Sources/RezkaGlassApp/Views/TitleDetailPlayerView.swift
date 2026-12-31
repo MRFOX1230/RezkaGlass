@@ -37,142 +37,120 @@ struct TitleDetailPlayerView: View {
 
     var body: some View {
         ScrollViewReader { scrollProxy in
-            // Нативный AppKit-backed List (виртуализированный NSTableView):
-            // обеспечивает 120 Гц скролл всей страницы тайтла и сотен комментариев без удержания всех строк в рендере.
-            List {
+            // Единый нативный ScrollView без NSTableView (SwiftUI.List):
+            // 1) Блок плеера `MPVMetalHostView` (`CAOpenGLLayer`) НИКОГДА не демонтируется при прокрутке к сериям/комментариям;
+            // 2) Нулевые скачки `estimatedRowHeight` у NSTableView и 120 Гц GPU-трансляция слоёв CoreAnimation;
+            // 3) Сотни отзывов внизу лениво подгружаются через `LazyVStack`.
+            ScrollView(.vertical, showsIndicators: true) {
                 if let detail = appState.activeDetail {
-                    // 1–2. Шапка тайтла + описание поверх плавно затухающего постера
-                    ZStack(alignment: .top) {
-                        posterWashBackdrop(posterURL: detail.item.posterURL, title: detail.item.title)
+                    VStack(spacing: 24) {
+                        // 1–2. Шапка тайтла + описание поверх плавно затухающего постера
+                        ZStack(alignment: .top) {
+                            posterWashBackdrop(posterURL: detail.item.posterURL, title: detail.item.title)
+                                .opacity(isTitleEntered ? 1 : 0)
+
+                            VStack(alignment: .leading, spacing: 26) {
+                                headerBlock(detail, scrollProxy: scrollProxy)
+
+                                if !detail.description.isEmpty || appState.isLoadingDetail {
+                                    descriptionBlock(detail)
+                                }
+                            }
+                            .padding(.horizontal, 36)
+                            .padding(.top, 26)
+                            .padding(.bottom, 12)
+                            .frame(maxWidth: 1240, alignment: .leading)
+                            .frame(maxWidth: .infinity)
+                        }
+                        .id(topAnchorID)
+                        .opacity(isTitleEntered ? 1 : 0)
+                        .offset(y: isTitleEntered ? 0 : 14)
+                        .animation(.easeOut(duration: 0.24), value: appState.isLoadingDetail)
+
+                        // 3. Выбор озвучки (+ таблица популярности) и сезона (ПЕРЕД плеером)
+                        dubbingAndSeasonBlock(detail)
+                            .padding(.horizontal, 36)
+                            .frame(maxWidth: 1240, alignment: .leading)
+                            .frame(maxWidth: .infinity)
                             .opacity(isTitleEntered ? 1 : 0)
 
-                        VStack(alignment: .leading, spacing: 26) {
-                            headerBlock(detail, scrollProxy: scrollProxy)
-
-                            if !detail.description.isEmpty || appState.isLoadingDetail {
-                                descriptionBlock(detail)
-                            }
-                        }
-                        .padding(.horizontal, 36)
-                        .padding(.top, 26)
-                        .padding(.bottom, 12)
-                        .frame(maxWidth: 1240, alignment: .leading)
-                        .frame(maxWidth: .infinity)
-                    }
-                    .id(topAnchorID)
-                    .opacity(isTitleEntered ? 1 : 0)
-                    .offset(y: isTitleEntered ? 0 : 14)
-                    .animation(.easeOut(duration: 0.24), value: appState.isLoadingDetail)
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-
-                    // 3. Выбор озвучки (+ таблица популярности) и сезона (ПЕРЕД плеером)
-                    dubbingAndSeasonBlock(detail)
-                        .padding(.horizontal, 36)
-                        .frame(maxWidth: 1240, alignment: .leading)
-                        .frame(maxWidth: .infinity)
-                        .opacity(isTitleEntered ? 1 : 0)
-                        .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 0))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-
-                    // 4. Блок встроенного плеера libmpv
-                    playerBlock(detail)
-                        .padding(.horizontal, 36)
-                        .frame(maxWidth: 1240, alignment: .leading)
-                        .frame(maxWidth: .infinity)
-                        .id(playerAnchorID)
-                        .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 0))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-
-                    // 5. Сетка серий + График выхода серий
-                    if !detail.seasons.isEmpty || !detail.releasedEpisodes.isEmpty {
-                        episodesAndScheduleBlock(detail, scrollProxy: scrollProxy)
+                        // 4. Блок встроенного плеера libmpv
+                        playerBlock(detail)
                             .padding(.horizontal, 36)
                             .frame(maxWidth: 1240, alignment: .leading)
                             .frame(maxWidth: .infinity)
-                            .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 0))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                    }
+                            .id(playerAnchorID)
 
-                    // 6. Все части франшизы
-                    if let franchise = detail.franchise, !franchise.parts.isEmpty {
-                        franchiseBlock(franchise)
-                            .padding(.horizontal, 36)
-                            .frame(maxWidth: 1240, alignment: .leading)
-                            .frame(maxWidth: .infinity)
-                            .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 0))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                    }
-
-                    // 7. Рекомендации («Смотрите также» — скрыты в офлайн-режиме)
-                    if !appState.isActiveTabOffline && (!appState.imdbRecommendations.isEmpty || appState.isLoadingIMDbRecommendations || appState.imdbVerificationURL != nil) {
-                        recommendationsBlock(detail)
-                            .padding(.horizontal, 36)
-                            .frame(maxWidth: 1240, alignment: .leading)
-                            .frame(maxWidth: .infinity)
-                            .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 0))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                    }
-
-                    // 8. Отзывы зрителей — скрыты в офлайн-режиме
-                    if !appState.isActiveTabOffline {
-                        reviewsHeaderRow(detail)
-                            .padding(.horizontal, 36)
-                            .frame(maxWidth: 1240, alignment: .leading)
-                            .frame(maxWidth: .infinity)
-                            .listRowInsets(EdgeInsets(top: 14, leading: 0, bottom: 6, trailing: 0))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-
-                        ForEach(detail.reviews) { rev in
-                            ReviewRowView(
-                                review: rev,
-                                palette: palette,
-                                onToggleLike: {
-                                    appState.toggleLikeOnReview(rev)
-                                }
-                            )
-                            .equatable()
-                            .padding(.horizontal, 36)
-                            .frame(maxWidth: 1240, alignment: .leading)
-                            .frame(maxWidth: .infinity)
-                            .listRowInsets(EdgeInsets(top: 5, leading: 0, bottom: 5, trailing: 0))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                        }
-
-                        if appState.hasMoreComments || detail.commentsTotalCount > detail.reviews.count {
-                            reviewsLoadMoreRow
+                        // 5. Сетка серий + График выхода серий
+                        if !detail.seasons.isEmpty || !detail.releasedEpisodes.isEmpty {
+                            episodesAndScheduleBlock(detail, scrollProxy: scrollProxy)
                                 .padding(.horizontal, 36)
                                 .frame(maxWidth: 1240, alignment: .leading)
                                 .frame(maxWidth: .infinity)
-                                .listRowInsets(EdgeInsets(top: 10, leading: 0, bottom: 34, trailing: 0))
-                                .listRowSeparator(.hidden)
-                                .listRowBackground(Color.clear)
-                        } else {
-                            Color.clear
-                                .frame(height: 24)
-                                .listRowInsets(EdgeInsets())
-                                .listRowSeparator(.hidden)
-                                .listRowBackground(Color.clear)
                         }
-                    } else {
-                        Color.clear
-                            .frame(height: 28)
-                            .listRowInsets(EdgeInsets())
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
+
+                        // 6. Все части франшизы
+                        if let franchise = detail.franchise, !franchise.parts.isEmpty {
+                            franchiseBlock(franchise)
+                                .padding(.horizontal, 36)
+                                .frame(maxWidth: 1240, alignment: .leading)
+                                .frame(maxWidth: .infinity)
+                        }
+
+                        // 7. Рекомендации («Смотрите также» — скрыты в офлайн-режиме)
+                        if !appState.isActiveTabOffline && (!appState.imdbRecommendations.isEmpty || appState.isLoadingIMDbRecommendations || appState.imdbVerificationURL != nil) {
+                            recommendationsBlock(detail)
+                                .padding(.horizontal, 36)
+                                .frame(maxWidth: 1240, alignment: .leading)
+                                .frame(maxWidth: .infinity)
+                        }
+
+                        // 8. Отзывы зрителей — скрыты в офлайн-режиме
+                        if !appState.isActiveTabOffline {
+                            VStack(spacing: 12) {
+                                reviewsHeaderRow(detail)
+                                    .padding(.horizontal, 36)
+                                    .frame(maxWidth: 1240, alignment: .leading)
+                                    .frame(maxWidth: .infinity)
+
+                                LazyVStack(spacing: 10) {
+                                    ForEach(detail.reviews) { rev in
+                                        ReviewRowView(
+                                            review: rev,
+                                            palette: palette,
+                                            onToggleLike: {
+                                                appState.toggleLikeOnReview(rev)
+                                            }
+                                        )
+                                        .equatable()
+                                        .padding(.horizontal, 36)
+                                        .frame(maxWidth: 1240, alignment: .leading)
+                                        .frame(maxWidth: .infinity)
+                                    }
+                                }
+
+                                if appState.hasMoreComments || detail.commentsTotalCount > detail.reviews.count {
+                                    reviewsLoadMoreRow
+                                        .padding(.horizontal, 36)
+                                        .padding(.top, 4)
+                                        .padding(.bottom, 34)
+                                        .frame(maxWidth: 1240, alignment: .leading)
+                                        .frame(maxWidth: .infinity)
+                                } else {
+                                    Color.clear.frame(height: 24)
+                                }
+                            }
+                        } else {
+                            Color.clear.frame(height: 28)
+                        }
                     }
+                    .background(
+                        VerticalScrollElasticityLock()
+                            .frame(width: 0, height: 0)
+                            .allowsHitTesting(false)
+                    )
                 }
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
             .background(
                 GeometryReader { geo in
                     Color.clear
@@ -2317,8 +2295,6 @@ private struct DubbingSelectCardButton: View {
     let palette: ThemePalette
     let onSelect: () -> Void
 
-    @LocalState private var isHovered = false
-
     var body: some View {
         Button(action: onSelect) {
             HStack(spacing: 7) {
@@ -2343,16 +2319,15 @@ private struct DubbingSelectCardButton: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(isSelected ? palette.accent : (isHovered ? palette.selectedFill : palette.subtleFill))
+                    .fill(isSelected ? palette.accent : palette.subtleFill)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(isSelected ? palette.accent : (isHovered ? palette.accent.opacity(0.45) : palette.border), lineWidth: 0.8)
+                    .strokeBorder(isSelected ? palette.accent : palette.border, lineWidth: 0.8)
             )
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
     }
 }
 
@@ -2361,8 +2336,6 @@ private struct SeasonSelectCardButton: View {
     let isSelected: Bool
     let palette: ThemePalette
     let onSelect: () -> Void
-
-    @LocalState private var isHovered = false
 
     var body: some View {
         Button(action: onSelect) {
@@ -2373,16 +2346,15 @@ private struct SeasonSelectCardButton: View {
                 .padding(.vertical, 9)
                 .background(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(isSelected ? palette.accent : (isHovered ? palette.selectedFill : palette.subtleFill))
+                        .fill(isSelected ? palette.accent : palette.subtleFill)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(isSelected ? palette.accent : (isHovered ? palette.accent.opacity(0.45) : palette.border), lineWidth: 0.8)
+                        .strokeBorder(isSelected ? palette.accent : palette.border, lineWidth: 0.8)
                 )
                 .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
     }
 }
 
@@ -2399,8 +2371,6 @@ private struct EpisodeGridCardButton: View {
     let onCancelJob: (String) -> Void
     let onRequestDeleteDownloaded: () -> Void
     let onDownloadSingle: () -> Void
-
-    @LocalState private var isHovered = false
 
     var body: some View {
         let trailingReserve: CGFloat = isOfflineTab ? 12 : (activeJob != nil ? 62 : 38)
@@ -2432,9 +2402,7 @@ private struct EpisodeGridCardButton: View {
                         .fill(
                             isCurrent
                                 ? palette.accent
-                                : (isDownloaded
-                                    ? Color.green.opacity(isHovered ? 0.14 : 0.08)
-                                    : (isHovered ? palette.selectedFill : palette.subtleFill))
+                                : (isDownloaded ? Color.green.opacity(0.09) : palette.subtleFill)
                         )
                 )
                 .overlay(
@@ -2442,9 +2410,7 @@ private struct EpisodeGridCardButton: View {
                         .strokeBorder(
                             isCurrent
                                 ? palette.accent
-                                : (isDownloaded
-                                    ? Color.green.opacity(0.45)
-                                    : (isHovered ? palette.accent.opacity(0.45) : palette.border)),
+                                : (isDownloaded ? Color.green.opacity(0.45) : palette.border),
                             lineWidth: 0.85
                         )
                 )
@@ -2498,7 +2464,6 @@ private struct EpisodeGridCardButton: View {
                 }
             }
         }
-        .onHover { isHovered = $0 }
         .contextMenu {
             Button("Смотреть серию", action: onSelect)
             Button(isWatched ? "Снять отметку «Просмотрено»" : "Отметить просмотренной", action: onToggleWatched)

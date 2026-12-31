@@ -101,159 +101,175 @@ struct CatalogGridView: View {
                     .padding(.bottom, 12)
             }
 
-            // Нативный AppKit-backed List (виртуализированный NSTableView):
-            // 120Hz ProMotion инерция и переиспользование рядов без тормозов SwiftUI ScrollView + LazyVGrid(.adaptive)!
+            // Единый нативный ScrollView без NSTableView (SwiftUI.List):
+            // 1) Верхние полки (Рекомендации, Продолжить просмотр, Новинки, Анонсы) и первые 8 рядов карточек (40 тайтлов)
+            //    постоянно удерживаются в CoreAnimation-слоях GPU — 0 пересозданий NSScrollView/NSHostingView и 0 скачков высоты при скролле Главной вверх-вниз!
+            // 2) Последующие страницы бесконечной ленты рендерятся лениво через LazyVStack с точным шагом высоты 329pt.
             let rowChunks = chunkItems(items, columns: gridColumnCount)
-            List {
-                if isHomeMode && appState.searchQuery.isEmpty && appState.filter.contentType == nil {
-                    personalizedRecommendationsShelf
-                        .padding(.bottom, 24)
-                        .frame(height: 492, alignment: .top)
-                        .listRowInsets(EdgeInsets(top: 4, leading: 26, bottom: 0, trailing: 26))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                }
-
-                if isHomeMode && !appState.continueWatching.isEmpty && appState.searchQuery.isEmpty {
-                    continueWatchingShelf
-                        .padding(.bottom, 24)
-                        .frame(height: 188, alignment: .top)
-                        .listRowInsets(EdgeInsets(top: 0, leading: 26, bottom: 0, trailing: 26))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                }
-
-                if isHomeMode && !appState.newestItems.isEmpty && appState.searchQuery.isEmpty && appState.filter.contentType == nil {
-                    CatalogHorizontalShelfView(
-                        isActive: isActive,
-                        title: "Новинки",
-                        items: appState.newestItems,
-                        ratingsCount: appState.ratingsByTitleId.count,
-                        reactionsVersion: appState.titleReactionsVersion,
-                        bookmarkFoldersCount: appState.bookmarkFolders.count,
-                        palette: palette,
-                        appState: appState
-                    )
-                    .equatable()
-                    .padding(.bottom, 28)
-                    .frame(height: 386, alignment: .top)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 26, bottom: 0, trailing: 26))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                }
-
-                if isHomeMode && !appState.upcomingItems.isEmpty && appState.searchQuery.isEmpty && appState.filter.contentType == nil {
-                    CatalogHorizontalShelfView(
-                        isActive: isActive,
-                        title: "Анонсы",
-                        items: appState.upcomingItems,
-                        ratingsCount: appState.ratingsByTitleId.count,
-                        reactionsVersion: appState.titleReactionsVersion,
-                        bookmarkFoldersCount: appState.bookmarkFolders.count,
-                        palette: palette,
-                        appState: appState
-                    )
-                    .equatable()
-                    .padding(.bottom, 28)
-                    .frame(height: 386, alignment: .top)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 26, bottom: 0, trailing: 26))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                }
-
-                if appState.isLoadingCatalog && items.isEmpty {
-                    ForEach(0..<2, id: \.self) { _ in
-                        HStack(spacing: 18) {
-                            ForEach(0..<gridColumnCount, id: \.self) { _ in
-                                Color.gray.opacity(0.14)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 266)
-                                    .cornerRadius(13)
-                            }
-                        }
-                        .listRowInsets(EdgeInsets(top: 8, leading: 26, bottom: 8, trailing: 26))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                    }
-                } else if items.isEmpty && appState.antiBotChallengeURL == nil {
-                    VStack(spacing: 12) {
-                        Image(systemName: "film.stack")
-                            .font(.system(size: 38, weight: .light))
-                            .foregroundStyle(palette.mutedText)
-                        Text("Ничего не найдено")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundStyle(palette.primaryText)
-                        Text("Измените фильтры, поисковый запрос или проверьте зеркало в разделе «Настройки».")
-                            .font(.system(size: 14))
-                            .foregroundStyle(palette.secondaryText)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 80)
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                } else if !rowChunks.isEmpty {
-                    if isHomeMode && appState.searchQuery.isEmpty {
-                        Text(appState.filter.contentType == nil ? "Популярное сейчас" : (appState.filter.contentType?.displayName ?? "Каталог"))
-                            .font(.system(size: 20, weight: .bold))
-                            .foregroundStyle(palette.primaryText)
-                            .padding(.top, 6)
-                            .padding(.bottom, 10)
-                            .listRowInsets(EdgeInsets(top: 0, leading: 26, bottom: 0, trailing: 26))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 0) {
+                    if isHomeMode && appState.searchQuery.isEmpty && appState.filter.contentType == nil {
+                        personalizedRecommendationsShelf
+                            .padding(.top, 4)
+                            .padding(.bottom, 24)
                     }
 
-                    let reactionsVersion = appState.titleReactionsVersion
-                    let ratingsCount = appState.ratingsByTitleId.count
-                    let foldersCount = appState.bookmarkFolders.count
-                    ForEach(Array(rowChunks.enumerated()), id: \.element.id) { rowIndex, chunk in
-                        CatalogCardChunkRowView(
+                    if isHomeMode && !appState.continueWatching.isEmpty && appState.searchQuery.isEmpty {
+                        continueWatchingShelf
+                            .padding(.bottom, 24)
+                    }
+
+                    if isHomeMode && !appState.newestItems.isEmpty && appState.searchQuery.isEmpty && appState.filter.contentType == nil {
+                        CatalogHorizontalShelfView(
                             isActive: isActive,
-                            chunkID: chunk.id,
-                            items: chunk.items,
-                            gridColumnCount: gridColumnCount,
-                            ratingsCount: ratingsCount,
-                            reactionsVersion: reactionsVersion,
-                            bookmarkFoldersCount: foldersCount,
+                            title: "Новинки",
+                            items: appState.newestItems,
+                            ratingsCount: appState.ratingsByTitleId.count,
+                            reactionsVersion: appState.titleReactionsVersion,
+                            bookmarkFoldersCount: appState.bookmarkFolders.count,
                             palette: palette,
                             appState: appState
                         )
                         .equatable()
-                        .listRowInsets(EdgeInsets(top: 9, leading: 26, bottom: 9, trailing: 26))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                        .onAppear {
-                            if rowIndex >= max(0, rowChunks.count - 2) && appState.hasMoreCatalogPages && !appState.isLoadingMoreCatalog {
-                                Task { await appState.loadMoreCatalogItems() }
-                            }
-                        }
+                        .padding(.bottom, 28)
                     }
 
-                    if appState.isLoadingMoreCatalog || appState.hasMoreCatalogPages {
-                        HStack(spacing: 10) {
-                            Spacer()
-                            if appState.isLoadingMoreCatalog {
-                                ProgressView().controlSize(.small)
-                                Text("Загрузка следующих тайтлов…")
-                                    .font(.system(size: 13.5, weight: .medium))
-                                    .foregroundStyle(palette.secondaryText)
-                            } else {
-                                Button("Загрузить ещё") {
-                                    Task { await appState.loadMoreCatalogItems() }
+                    if isHomeMode && !appState.upcomingItems.isEmpty && appState.searchQuery.isEmpty && appState.filter.contentType == nil {
+                        CatalogHorizontalShelfView(
+                            isActive: isActive,
+                            title: "Анонсы",
+                            items: appState.upcomingItems,
+                            ratingsCount: appState.ratingsByTitleId.count,
+                            reactionsVersion: appState.titleReactionsVersion,
+                            bookmarkFoldersCount: appState.bookmarkFolders.count,
+                            palette: palette,
+                            appState: appState
+                        )
+                        .equatable()
+                        .padding(.bottom, 28)
+                    }
+
+                    if appState.isLoadingCatalog && items.isEmpty {
+                        VStack(spacing: 16) {
+                            ForEach(0..<2, id: \.self) { _ in
+                                HStack(spacing: 18) {
+                                    ForEach(0..<gridColumnCount, id: \.self) { _ in
+                                        Color.gray.opacity(0.14)
+                                            .frame(maxWidth: .infinity)
+                                            .frame(height: 266)
+                                            .cornerRadius(13)
+                                    }
                                 }
-                                .buttonStyle(.bordered)
                             }
-                            Spacer()
                         }
-                        .frame(height: 52)
-                        .listRowInsets(EdgeInsets(top: 6, leading: 26, bottom: 26, trailing: 26))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
+                        .padding(.vertical, 8)
+                    } else if items.isEmpty && appState.antiBotChallengeURL == nil {
+                        VStack(spacing: 12) {
+                            Image(systemName: "film.stack")
+                                .font(.system(size: 38, weight: .light))
+                                .foregroundStyle(palette.mutedText)
+                            Text("Ничего не найдено")
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundStyle(palette.primaryText)
+                            Text("Измените фильтры, поисковый запрос или проверьте зеркало в разделе «Настройки».")
+                                .font(.system(size: 14))
+                                .foregroundStyle(palette.secondaryText)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 80)
+                    } else if !rowChunks.isEmpty {
+                        if isHomeMode && appState.searchQuery.isEmpty {
+                            Text(appState.filter.contentType == nil ? "Популярное сейчас" : (appState.filter.contentType?.displayName ?? "Каталог"))
+                                .font(.system(size: 20, weight: .bold))
+                                .foregroundStyle(palette.primaryText)
+                                .padding(.top, 6)
+                                .padding(.bottom, 16)
+                        }
+
+                        let reactionsVersion = appState.titleReactionsVersion
+                        let ratingsCount = appState.ratingsByTitleId.count
+                        let foldersCount = appState.bookmarkFolders.count
+                        let eagerCount = min(8, rowChunks.count)
+
+                        // Первые 8 рядов (до 40 карточек первой страницы) монтируются сразу в VStack без пересоздания при скролле
+                        VStack(spacing: 18) {
+                            ForEach(Array(rowChunks.prefix(eagerCount).enumerated()), id: \.element.id) { rowIndex, chunk in
+                                CatalogCardChunkRowView(
+                                    isActive: isActive,
+                                    chunkID: chunk.id,
+                                    items: chunk.items,
+                                    gridColumnCount: gridColumnCount,
+                                    ratingsCount: ratingsCount,
+                                    reactionsVersion: reactionsVersion,
+                                    bookmarkFoldersCount: foldersCount,
+                                    palette: palette,
+                                    appState: appState
+                                )
+                                .equatable()
+                                .onAppear {
+                                    if rowIndex >= max(0, rowChunks.count - 2) && appState.hasMoreCatalogPages && !appState.isLoadingMoreCatalog {
+                                        Task { await appState.loadMoreCatalogItems() }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Дополнительные страницы бесконечной ленты (карточки 41+) — лениво с фиксированной высотой 329pt
+                        if rowChunks.count > eagerCount {
+                            LazyVStack(spacing: 18) {
+                                ForEach(Array(rowChunks.dropFirst(eagerCount).enumerated()), id: \.element.id) { offset, chunk in
+                                    let rowIndex = eagerCount + offset
+                                    CatalogCardChunkRowView(
+                                        isActive: isActive,
+                                        chunkID: chunk.id,
+                                        items: chunk.items,
+                                        gridColumnCount: gridColumnCount,
+                                        ratingsCount: ratingsCount,
+                                        reactionsVersion: reactionsVersion,
+                                        bookmarkFoldersCount: foldersCount,
+                                        palette: palette,
+                                        appState: appState
+                                    )
+                                    .equatable()
+                                    .onAppear {
+                                        if rowIndex >= max(0, rowChunks.count - 2) && appState.hasMoreCatalogPages && !appState.isLoadingMoreCatalog {
+                                            Task { await appState.loadMoreCatalogItems() }
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(.top, 18)
+                        }
+
+                        if appState.isLoadingMoreCatalog || appState.hasMoreCatalogPages {
+                            HStack(spacing: 10) {
+                                Spacer()
+                                if appState.isLoadingMoreCatalog {
+                                    ProgressView().controlSize(.small)
+                                    Text("Загрузка следующих тайтлов…")
+                                        .font(.system(size: 13.5, weight: .medium))
+                                        .foregroundStyle(palette.secondaryText)
+                                } else {
+                                    Button("Загрузить ещё") {
+                                        Task { await appState.loadMoreCatalogItems() }
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                                Spacer()
+                            }
+                            .frame(height: 52)
+                            .padding(.top, 14)
+                        }
                     }
                 }
+                .padding(.horizontal, 26)
+                .padding(.bottom, 28)
+                .background(
+                    VerticalScrollElasticityLock()
+                        .frame(width: 0, height: 0)
+                        .allowsHitTesting(false)
+                )
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
         }
         .background(
             GeometryReader { geo in

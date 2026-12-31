@@ -403,93 +403,162 @@ public final class ClickCaptureNSView: NSView {
 
 // MARK: - Горизонтальная карусель с плавными стрелками навигации по бокам при наведении
 
-/// Единый лёгкий диспетчер вертикальной прокрутки поверх горизонтальных каруселей:
-/// вместо создания отдельного `NSEvent` монитора на каждую карусель (что вызывало микростаттеры при переиспользовании строк `List`),
-/// держит ровно 1 монитор на всё приложение.
+/// Единый диспетчер вертикальной прокрутки поверх горизонтальных полос без перехвата чужой инерции:
+/// - Если вертикальный жест тачпада начался ВНЕ горизонтальной карусели (`phase == .began`),
+///   монитор ставит маршрут `.nativePassthrough` и ВООБЩЕ НЕ вмешивается в поток событий и инерции (`momentumPhase`),
+///   даже когда горизонтальные полки проезжают под неподвижным курсором (0 рывков и сбоев инерции ProMotion 120 Гц!).
+/// - Если жест начался НАД горизонтальной каруселью и направлен по вертикали — весь жест вместе с `momentumPhase`
+///   плавно доводится до родительского вертикального `NSScrollView`.
 @MainActor
 private final class VerticalScrollForwarder {
     static let shared = VerticalScrollForwarder()
+    static var lastVerticalScrollTimestamp: CFTimeInterval = 0
+
     private struct Entry {
         weak var horizontalSV: NSScrollView?
         weak var parentVerticalSV: NSScrollView?
     }
+
+    private enum GestureRoute {
+        case idle
+        case nativePassthrough
+        case undecided(hsv: NSScrollView, psv: NSScrollView, win: NSWindow)
+        case forwardToVertical(psv: NSScrollView, win: NSWindow)
+    }
+
     private var entries: [ObjectIdentifier: Entry] = [:]
     private var monitor: Any?
-    private weak var lockedParentSV: NSScrollView?
-    private weak var lockedWindow: NSWindow?
+    private var route: GestureRoute = .idle
 
     func register(horizontal: NSScrollView, parentVertical: NSScrollView) {
-        // Очищаем протухшие ссылки на переиспользованные NSScrollView
         entries = entries.filter { $0.value.horizontalSV != nil && $0.value.parentVerticalSV != nil }
         entries[ObjectIdentifier(horizontal)] = Entry(horizontalSV: horizontal, parentVerticalSV: parentVertical)
         if monitor == nil {
             monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
                 guard let self else { return event }
-                guard let win = event.window else { return event }
+                return self.handleScrollWheel(event)
+            }
+        }
+    }
 
-                // Если вертикальный жест начался над горизонтальной каруселью, доводим весь жест
-                // вместе с инерцией (momentumPhase) до того же родительского NSScrollView,
-                // чтобы при пролистывании карусели из-под курсора не возникало рывка при остановке.
-                if let locked = self.lockedParentSV, self.lockedWindow === win {
-                    if event.momentumPhase == .ended || event.momentumPhase == .cancelled || event.phase == .cancelled {
-                        self.lockedParentSV = nil
-                        self.lockedWindow = nil
-                        locked.scrollWheel(with: event)
-                        return nil
-                    }
-                    if event.phase == .began {
-                        // Новый жест — пересчитываем цель ниже
-                        self.lockedParentSV = nil
-                        self.lockedWindow = nil
-                    } else if abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX) || event.momentumPhase != [] {
-                        if !locked.isHiddenOrHasHiddenAncestor && Self.isEffectivelyVisible(locked) {
-                            locked.scrollWheel(with: event)
-                            return nil
-                        } else {
-                            self.lockedParentSV = nil
-                            self.lockedWindow = nil
-                        }
-                    }
-                }
+    private func handleScrollWheel(_ event: NSEvent) -> NSEvent? {
+        guard let win = event.window else { return event }
+        let dx = abs(event.scrollingDeltaX)
+        let dy = abs(event.scrollingDeltaY)
+        if dy > dx && dy > 0.2 {
+            Self.lastVerticalScrollTimestamp = CACurrentMediaTime()
+        }
 
-                // Быстрый выход: если жест горизонтальный — вообще ничего не проверяем
-                guard abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) else { return event }
-
-                let loc = event.locationInWindow
-                // Сначала сверхбыстрая проверка координат (bounds.contains) — без дорогого hitTest на каждом кадре 120 Гц!
-                var candidate: (hsv: NSScrollView, psv: NSScrollView)?
-                for entry in self.entries.values {
-                    guard let hsv = entry.horizontalSV,
-                          let psv = entry.parentVerticalSV,
-                          hsv.window === win,
-                          !hsv.isHiddenOrHasHiddenAncestor,
-                          !psv.isHiddenOrHasHiddenAncestor else { continue }
-                    let pt = hsv.convert(loc, from: nil)
-                    if hsv.bounds.contains(pt),
-                       Self.isEffectivelyVisible(hsv),
-                       Self.isEffectivelyVisible(psv) {
-                        candidate = (hsv, psv)
-                        break
-                    }
-                }
-
-                guard let match = candidate else { return event }
-
-                // Точечный hitTest выполняем только если курсор действительно над видимой каруселью,
-                // чтобы скрытая под ZStack Главная никогда не перехватывала скролл активной вкладки/раздела.
-                guard let hitView = win.contentView?.hitTest(loc),
-                      hitView.isDescendant(of: match.hsv) else {
-                    return event
-                }
-
-                if event.phase == .began || event.phase == .changed {
-                    self.lockedParentSV = match.psv
-                    self.lockedWindow = win
-                }
+        // 1. Классическое дискретное колёсико мыши (без трекпадных фаз phase и momentumPhase)
+        if event.phase == [] && event.momentumPhase == [] {
+            route = .idle
+            guard dy > dx else { return event }
+            if let match = hitVisibleCarousel(at: event.locationInWindow, in: win) {
                 match.psv.scrollWheel(with: event)
                 return nil
             }
+            return event
         }
+
+        // 2. Начало нового жеста на трекпаде / Magic Mouse — определяем цель СТРОГО ОДИН РАЗ
+        if event.phase == .began || event.phase == .mayBegin {
+            if let match = hitVisibleCarousel(at: event.locationInWindow, in: win) {
+                if dy > 0.1 || dx > 0.1 {
+                    if dy > dx {
+                        route = .forwardToVertical(psv: match.psv, win: win)
+                        match.psv.scrollWheel(with: event)
+                        return nil
+                    } else {
+                        route = .nativePassthrough
+                        return event
+                    }
+                } else {
+                    route = .undecided(hsv: match.hsv, psv: match.psv, win: win)
+                    return event
+                }
+            } else {
+                // Жест начался вне горизонтальной карусели — отдаём 100% жеста и его инерции нативному движку AppKit!
+                route = .nativePassthrough
+                return event
+            }
+        }
+
+        // 3. Продолжение активного жеста или его инерции (momentumPhase)
+        switch route {
+        case .nativePassthrough:
+            if event.momentumPhase == .ended || event.momentumPhase == .cancelled || event.phase == .cancelled {
+                route = .idle
+            }
+            return event
+
+        case .undecided(_, let psv, let targetWin):
+            guard targetWin === win else {
+                route = .idle
+                return event
+            }
+            guard dy > 0.1 || dx > 0.1 else { return event }
+            if dy > dx, !psv.isHiddenOrHasHiddenAncestor, Self.isEffectivelyVisible(psv) {
+                route = .forwardToVertical(psv: psv, win: win)
+                psv.scrollWheel(with: event)
+                return nil
+            } else {
+                route = .nativePassthrough
+                return event
+            }
+
+        case .forwardToVertical(let psv, let targetWin):
+            guard targetWin === win, !psv.isHiddenOrHasHiddenAncestor, Self.isEffectivelyVisible(psv) else {
+                route = .idle
+                return event
+            }
+            if event.momentumPhase == .ended || event.momentumPhase == .cancelled || event.phase == .cancelled {
+                route = .idle
+            }
+            psv.scrollWheel(with: event)
+            return nil
+
+        case .idle:
+            // Если идёт чужая инерция (momentumPhase != []), НИКОГДА не перехватываем её на лету!
+            if event.momentumPhase != [] {
+                return event
+            }
+            // Редкий случай, когда macOS прислал `.changed` без `.began`
+            if event.phase == .changed {
+                if let match = hitVisibleCarousel(at: event.locationInWindow, in: win), dy > dx {
+                    route = .forwardToVertical(psv: match.psv, win: win)
+                    match.psv.scrollWheel(with: event)
+                    return nil
+                } else {
+                    route = .nativePassthrough
+                    return event
+                }
+            }
+            return event
+        }
+    }
+
+    private func hitVisibleCarousel(at loc: NSPoint, in win: NSWindow) -> (hsv: NSScrollView, psv: NSScrollView)? {
+        var candidates: [(hsv: NSScrollView, psv: NSScrollView)] = []
+        for entry in entries.values {
+            guard let hsv = entry.horizontalSV,
+                  let psv = entry.parentVerticalSV,
+                  hsv.window === win,
+                  !hsv.isHiddenOrHasHiddenAncestor,
+                  !psv.isHiddenOrHasHiddenAncestor else { continue }
+            let pt = hsv.convert(loc, from: nil)
+            if hsv.bounds.contains(pt),
+               Self.isEffectivelyVisible(hsv),
+               Self.isEffectivelyVisible(psv) {
+                candidates.append((hsv, psv))
+            }
+        }
+        guard !candidates.isEmpty, let hitView = win.contentView?.hitTest(loc) else {
+            return nil
+        }
+        for candidate in candidates where hitView.isDescendant(of: candidate.hsv) {
+            return candidate
+        }
+        return nil
     }
 
     private static func isEffectivelyVisible(_ view: NSView) -> Bool {
@@ -696,6 +765,7 @@ private struct PassiveHoverOverlay: NSViewRepresentable {
     final class PassiveHoverNSView: NSView {
         var onHoverChanged: ((Bool) -> Void)?
         private var trackingArea: NSTrackingArea?
+        private var deferredHoverWork: DispatchWorkItem?
 
         override func hitTest(_ point: NSPoint) -> NSView? {
             nil
@@ -717,11 +787,71 @@ private struct PassiveHoverOverlay: NSViewRepresentable {
         }
 
         override func mouseEntered(with event: NSEvent) {
-            onHoverChanged?(true)
+            deferredHoverWork?.cancel()
+            // Не запускаем анимации появления стрелок каруселей во время быстрого вертикального скролла страницы
+            let elapsedSinceScroll = CACurrentMediaTime() - VerticalScrollForwarder.lastVerticalScrollTimestamp
+            if elapsedSinceScroll < 0.22 {
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self, let win = self.window else { return }
+                    let mouseInWin = win.mouseLocationOutsideOfEventStream
+                    let pt = self.convert(mouseInWin, from: nil)
+                    if self.bounds.contains(pt) {
+                        self.onHoverChanged?(true)
+                    }
+                }
+                deferredHoverWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.24, execute: work)
+            } else {
+                onHoverChanged?(true)
+            }
         }
 
         override func mouseExited(with event: NSEvent) {
+            deferredHoverWork?.cancel()
             onHoverChanged?(false)
+        }
+    }
+}
+
+/// Отключает горизонтальный резиновый отскок у основного вертикального `NSScrollView`,
+/// чтобы лёгкое диагональное смещение пальцев на тачпаде не дёргало страницу по горизонтали.
+public struct VerticalScrollElasticityLock: NSViewRepresentable {
+    public init() {}
+
+    public func makeNSView(context: Context) -> LockNSView {
+        LockNSView()
+    }
+
+    public func updateNSView(_ nsView: LockNSView, context: Context) {
+        nsView.configureIfNeeded()
+    }
+
+    public final class LockNSView: NSView {
+        private weak var configuredSV: NSScrollView?
+
+        public override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            configureIfNeeded()
+        }
+
+        public override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            configureIfNeeded()
+        }
+
+        func configureIfNeeded() {
+            var cur: NSView? = superview
+            while let v = cur {
+                if let sv = v as? NSScrollView {
+                    if configuredSV !== sv {
+                        configuredSV = sv
+                        sv.horizontalScrollElasticity = .none
+                        sv.hasHorizontalScroller = false
+                    }
+                    return
+                }
+                cur = v.superview
+            }
         }
     }
 }
