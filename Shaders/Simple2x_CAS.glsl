@@ -5,7 +5,7 @@
 //!BIND HOOKED
 //!DESC RezkaGlass Simple 2x CAS Sharpen
 
-#define SHARPNESS 0.45
+#define SHARPNESS 0.30
 
 vec4 hook() {
     vec2 pt = HOOKED_pt;

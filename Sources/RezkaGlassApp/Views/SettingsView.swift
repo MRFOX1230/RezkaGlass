@@ -64,6 +64,39 @@ struct SettingsView: View {
                             .buttonStyle(.plain)
                         }
                     }
+
+                    Divider()
+                        .padding(.vertical, 4)
+
+                    Text("Сортировка каталога по умолчанию (после перезапуска приложения):")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(palette.secondaryText)
+
+                    HStack(spacing: 10) {
+                        ForEach(CatalogSort.allCases) { sort in
+                            let selected = appState.config.defaultCatalogSort == sort
+                            Button {
+                                appState.setDefaultCatalogSort(sort)
+                            } label: {
+                                Text(sort.displayName)
+                                    .font(.system(size: 13.5, weight: selected ? .bold : .medium))
+                                    .foregroundStyle(selected ? .white : palette.primaryText)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 9)
+                                    .frame(maxWidth: .infinity)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .fill(selected ? palette.accent : palette.subtleFill)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .strokeBorder(selected ? palette.accent : palette.border, lineWidth: 0.8)
+                                    )
+                                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
 
                 // 0.5 Папка загрузок (офлайн-режим)

@@ -17,7 +17,6 @@ struct ReactionsView: View {
 
     @LocalState private var selectedTab: ReactionTab = .liked
     private let gridColumnCount: Int = 6
-    @LocalState private var cardPosterHeight: CGFloat = 240
 
     private struct ReactionRowChunk: Identifiable {
         let id: String
@@ -36,16 +35,6 @@ struct ReactionsView: View {
             idx = end
         }
         return result
-    }
-
-    private func updateGridColumns(for width: CGFloat) {
-        let available = max(320, width - 52)
-        let spacing: CGFloat = 16
-        let cardWidth = max(100, (available - spacing * CGFloat(gridColumnCount - 1)) / CGFloat(gridColumnCount))
-        let computedHeight = round(cardWidth * 1.5)
-        if abs(computedHeight - cardPosterHeight) >= 1 {
-            cardPosterHeight = computedHeight
-        }
     }
 
     var body: some View {
@@ -106,62 +95,44 @@ struct ReactionsView: View {
                 .padding(.top, 90)
             } else {
                 let rowChunks = chunkReactions(items, columns: gridColumnCount)
-                let eagerCount = min(8, rowChunks.count)
                 let reactionsVersion = appState.titleReactionsVersion
                 GeometryReader { scrollGeo in
-                let viewportW = max(320, scrollGeo.size.width)
-                let computedPosterH = round(max(100, (viewportW - 52 - 16 * CGFloat(gridColumnCount - 1)) / CGFloat(gridColumnCount)) * 1.5)
-                ScrollView(.vertical, showsIndicators: true) {
-                    VStack(spacing: 0) {
-                        // Первые 8 рядов (48 карточек) удерживаются в готовых слоях GPU — 0 пересозданий при скролле «Оценок»!
-                        VStack(spacing: 16) {
-                            ForEach(Array(rowChunks.prefix(eagerCount)), id: \.id) { chunk in
+                    let viewportW = max(320, scrollGeo.size.width)
+                    let contentW = max(320, viewportW - 52)
+                    let cardSpacing: CGFloat = 16
+                    let cardW = floor(max(100, (contentW - cardSpacing * CGFloat(gridColumnCount - 1)) / CGFloat(gridColumnCount)))
+                    let computedPosterH = round(cardW * 1.5)
+                    let rowHeight = computedPosterH + 63
+                    ScrollView(.vertical, showsIndicators: true) {
+                        LazyVStack(alignment: .leading, spacing: 16) {
+                            ForEach(rowChunks, id: \.id) { chunk in
                                 ReactionChunkRowView(
                                     isActive: isActive,
                                     chunkID: chunk.id,
                                     items: chunk.items,
                                     gridColumnCount: gridColumnCount,
                                     isLikedTab: selectedTab == .liked,
+                                    cardWidth: cardW,
                                     posterHeight: computedPosterH,
                                     reactionsVersion: reactionsVersion,
                                     palette: palette,
                                     appState: appState
                                 )
                                 .equatable()
+                                .frame(width: contentW, height: rowHeight, alignment: .topLeading)
                             }
                         }
-
-                        if rowChunks.count > eagerCount {
-                            LazyVStack(spacing: 16) {
-                                ForEach(Array(rowChunks.dropFirst(eagerCount)), id: \.id) { chunk in
-                                    ReactionChunkRowView(
-                                        isActive: isActive,
-                                        chunkID: chunk.id,
-                                        items: chunk.items,
-                                        gridColumnCount: gridColumnCount,
-                                        isLikedTab: selectedTab == .liked,
-                                        posterHeight: computedPosterH,
-                                        reactionsVersion: reactionsVersion,
-                                        palette: palette,
-                                        appState: appState
-                                    )
-                                    .equatable()
-                                }
-                            }
-                            .padding(.top, 16)
-                        }
+                        .padding(.horizontal, 26)
+                        .padding(.top, 6)
+                        .padding(.bottom, 26)
+                        .frame(width: viewportW, alignment: .leading)
+                        .background(
+                            VerticalScrollElasticityLock()
+                                .frame(width: 0, height: 0)
+                                .allowsHitTesting(false)
+                        )
                     }
-                    .padding(.horizontal, 26)
-                    .padding(.top, 6)
-                    .padding(.bottom, 26)
-                    .frame(width: viewportW, alignment: .leading)
-                    .background(
-                        VerticalScrollElasticityLock()
-                            .frame(width: 0, height: 0)
-                            .allowsHitTesting(false)
-                    )
-                }
-                .frame(width: scrollGeo.size.width, height: scrollGeo.size.height)
+                    .frame(width: scrollGeo.size.width, height: scrollGeo.size.height)
                 }
             }
         }
@@ -209,6 +180,7 @@ private struct ReactionChunkRowView: View, Equatable {
     let items: [StoredReactionTitle]
     let gridColumnCount: Int
     let isLikedTab: Bool
+    let cardWidth: CGFloat
     let posterHeight: CGFloat
     let reactionsVersion: Int
     let palette: ThemePalette
@@ -222,6 +194,7 @@ private struct ReactionChunkRowView: View, Equatable {
             && lhs.chunkID == rhs.chunkID
             && lhs.items.count == rhs.items.count
             && lhs.isLikedTab == rhs.isLikedTab
+            && lhs.cardWidth == rhs.cardWidth
             && lhs.posterHeight == rhs.posterHeight
             && lhs.reactionsVersion == rhs.reactionsVersion
             && lhs.palette.isDark == rhs.palette.isDark
@@ -235,6 +208,7 @@ private struct ReactionChunkRowView: View, Equatable {
                     entry: entry,
                     isLiked: isLikedTab,
                     userScore: entry.rezkaItem.flatMap { appState.userVotedScoresByTitleId[$0.id] },
+                    cardWidth: cardWidth,
                     posterHeight: posterHeight,
                     palette: palette,
                     onOpen: {
@@ -249,15 +223,7 @@ private struct ReactionChunkRowView: View, Equatable {
                     }
                 )
                 .equatable()
-                .frame(maxWidth: .infinity)
-                .frame(height: cardTotalHeight)
-            }
-            if items.count < gridColumnCount {
-                ForEach(0..<(gridColumnCount - items.count), id: \.self) { _ in
-                    Color.clear
-                        .frame(maxWidth: .infinity)
-                        .frame(height: cardTotalHeight)
-                }
+                .frame(width: cardWidth, height: cardTotalHeight, alignment: .topLeading)
             }
         }
     }
@@ -267,6 +233,7 @@ private struct StoredReactionCardView: View, Equatable {
     let entry: StoredReactionTitle
     let isLiked: Bool
     let userScore: Int?
+    let cardWidth: CGFloat
     let posterHeight: CGFloat
     let palette: ThemePalette
     let onOpen: () -> Void
@@ -278,6 +245,7 @@ private struct StoredReactionCardView: View, Equatable {
             && lhs.entry.posterURL == rhs.entry.posterURL
             && lhs.isLiked == rhs.isLiked
             && lhs.userScore == rhs.userScore
+            && lhs.cardWidth == rhs.cardWidth
             && lhs.posterHeight == rhs.posterHeight
             && lhs.palette.isDark == rhs.palette.isDark
     }
@@ -286,52 +254,43 @@ private struct StoredReactionCardView: View, Equatable {
         VStack(alignment: .leading, spacing: 9) {
             ZStack(alignment: .topLeading) {
                 CachedPosterView(url: entry.posterURL, title: entry.title, cornerRadius: 13)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(width: cardWidth, height: posterHeight)
 
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 4) {
-                        if let userScore {
-                            Text("★ \(userScore)/10")
-                                .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(Color.orange.opacity(0.88), in: Capsule())
-                        }
-                        Spacer(minLength: 4)
-                        HStack(spacing: 4) {
-                            Button(action: onToggleLike) {
-                                Image(systemName: isLiked ? "hand.thumbsup.fill" : "hand.thumbsup")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(isLiked ? .green : .white.opacity(0.86))
-                                    .frame(width: 24, height: 24)
-                                    .background(isLiked ? Color.green.opacity(0.28) : Color.black.opacity(0.64), in: Circle())
-                                    .overlay(Circle().strokeBorder(isLiked ? Color.green.opacity(0.65) : Color.white.opacity(0.20), lineWidth: 0.7))
-                                    .contentShape(Circle())
-                            }
-                            .buttonStyle(.plain)
-                            .help(isLiked ? "Убрать из «Нравится»" : "Перенести в «Нравится»")
-
-                            Button(action: onToggleDislike) {
-                                Image(systemName: !isLiked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(!isLiked ? .red : .white.opacity(0.82))
-                                    .frame(width: 24, height: 24)
-                                    .background(!isLiked ? Color.red.opacity(0.28) : Color.black.opacity(0.64), in: Circle())
-                                    .overlay(Circle().strokeBorder(!isLiked ? Color.red.opacity(0.65) : Color.white.opacity(0.20), lineWidth: 0.7))
-                                    .contentShape(Circle())
-                            }
-                            .buttonStyle(.plain)
-                            .help(!isLiked ? "Убрать из «Не моё»" : "Перенести в «Не моё»")
-                        }
+                HStack(spacing: 4) {
+                    if let userScore {
+                        Text("★ \(userScore)/10")
+                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.orange.opacity(0.88), in: Capsule())
                     }
-                    Spacer()
+                    Spacer(minLength: 4)
+                    HStack(spacing: 4) {
+                        Button(action: onToggleLike) {
+                            Image(systemName: isLiked ? "hand.thumbsup.fill" : "hand.thumbsup")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(isLiked ? .green : .white.opacity(0.86))
+                                .frame(width: 24, height: 24)
+                                .background(isLiked ? Color.green.opacity(0.32) : Color.black.opacity(0.66), in: Circle())
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button(action: onToggleDislike) {
+                            Image(systemName: !isLiked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(!isLiked ? .red : .white.opacity(0.82))
+                                .frame(width: 24, height: 24)
+                                .background(!isLiked ? Color.red.opacity(0.32) : Color.black.opacity(0.66), in: Circle())
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
                 .padding(9)
             }
-            .frame(maxWidth: .infinity)
-            .frame(height: posterHeight)
-            .clipped()
+            .frame(width: cardWidth, height: posterHeight)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(entry.title)
@@ -352,7 +311,7 @@ private struct StoredReactionCardView: View, Equatable {
                 .foregroundStyle(palette.secondaryText)
                 .lineLimit(1)
             }
-            .frame(height: 54, alignment: .topLeading)
+            .frame(width: cardWidth, height: 54, alignment: .topLeading)
         }
         .contentShape(Rectangle())
         .onTapGesture {

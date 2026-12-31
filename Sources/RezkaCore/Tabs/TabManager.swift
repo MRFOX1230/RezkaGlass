@@ -99,6 +99,20 @@ public final class TabManager: ObservableObject {
         save()
     }
 
+    /// Перемещает вкладку `sourceID` на позицию вкладки `targetID` (как в браузере).
+    /// Закреплённые вкладки перемещаются только среди закреплённых, обычные — среди обычных.
+    public func moveTab(fromID sourceID: UUID, toID targetID: UUID) {
+        guard sourceID != targetID,
+              let fromIndex = tabs.firstIndex(where: { $0.id == sourceID }),
+              let toIndex = tabs.firstIndex(where: { $0.id == targetID }),
+              tabs[fromIndex].isPinned == tabs[toIndex].isPinned else {
+            return
+        }
+        let item = tabs.remove(at: fromIndex)
+        tabs.insert(item, at: toIndex)
+        save()
+    }
+
     public func closeTab(id: UUID) {
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
         let removed = tabs.remove(at: idx)

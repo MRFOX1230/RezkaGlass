@@ -849,7 +849,7 @@ public struct CatalogFilter: Hashable, Sendable {
     }
 }
 
-public enum CatalogSort: String, CaseIterable, Identifiable, Sendable {
+public enum CatalogSort: String, Codable, CaseIterable, Identifiable, Sendable {
     case popular = "popular"
     case watching = "watching"
     case last = "last"
@@ -884,4 +884,26 @@ public struct GenreOption: Identifiable, Hashable, Sendable {
         GenreOption(slug: "detective", title: "Детективы"),
         GenreOption(slug: "horror", title: "Ужасы")
     ]
+}
+
+public struct CollectionItem: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public let title: String
+    public let url: URL
+    public let coverURL: URL?
+    public let count: Int?
+
+    public init(
+        id: String,
+        title: String,
+        url: URL,
+        coverURL: URL? = nil,
+        count: Int? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.url = url
+        self.coverURL = coverURL
+        self.count = count
+    }
 }

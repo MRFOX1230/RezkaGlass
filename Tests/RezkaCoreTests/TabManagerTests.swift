@@ -94,4 +94,29 @@ struct TabManagerTests {
         let avgSwitchMs = elapsedMs / Double(tabs.count)
         #expect(avgSwitchMs < 50.0)
     }
+
+    @Test("Reorders tabs via moveTab within pinned/unpinned groups and blocks cross-group moves")
+    func reordersTabsWithinGroups() {
+        let manager = TabManager(storageURL: nil)
+        let p1 = manager.open(item: sampleItem(id: "p1", title: "Pinned 1"), activate: false)
+        let p2 = manager.open(item: sampleItem(id: "p2", title: "Pinned 2"), activate: false)
+        manager.togglePin(id: p1.id)
+        manager.togglePin(id: p2.id)
+
+        let u1 = manager.open(item: sampleItem(id: "u1", title: "Regular 1"), activate: false)
+        let u2 = manager.open(item: sampleItem(id: "u2", title: "Regular 2"), activate: false)
+        let u3 = manager.open(item: sampleItem(id: "u3", title: "Regular 3"), activate: false)
+
+        // Move u1 to u3 position -> [p1, p2, u2, u3, u1]
+        manager.moveTab(fromID: u1.id, toID: u3.id)
+        #expect(manager.tabs.map(\.titleId) == ["p1", "p2", "u2", "u3", "u1"])
+
+        // Move p2 to p1 position -> [p2, p1, u2, u3, u1]
+        manager.moveTab(fromID: p2.id, toID: p1.id)
+        #expect(manager.tabs.map(\.titleId) == ["p2", "p1", "u2", "u3", "u1"])
+
+        // Cross-group move (unpinned -> pinned) must be ignored
+        manager.moveTab(fromID: u2.id, toID: p2.id)
+        #expect(manager.tabs.map(\.titleId) == ["p2", "p1", "u2", "u3", "u1"])
+    }
 }

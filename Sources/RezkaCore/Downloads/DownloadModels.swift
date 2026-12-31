@@ -194,7 +194,7 @@ public struct OfflineTitleRecord: Identifiable, Codable, Hashable, Sendable {
             isSeriesPlayer: detailSnapshot.isSeriesPlayer,
             favsToken: nil,
             seasons: offlineSeasons,
-            releasedEpisodes: [],
+            releasedEpisodes: detailSnapshot.releasedEpisodes,
             recommendations: [],
             reviews: [],
             isBookmarked: detailSnapshot.isBookmarked,

@@ -250,6 +250,8 @@ struct SidebarView: View {
                 if hadSearchOrCategory {
                     appState.switchCatalogPage(force: false)
                 }
+            } else if section == .collections {
+                Task { await appState.refreshCollections(force: false) }
             } else if section == .bookmarks {
                 Task { await appState.refreshBookmarkFoldersAndItems(force: false) }
             } else if section == .history {

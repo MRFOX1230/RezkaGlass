@@ -63,6 +63,10 @@ private struct WindowFullscreenBridge: NSViewRepresentable {
             observedWindow = window
             window.collectionBehavior.insert([.fullScreenPrimary, .managed])
             window.isReleasedWhenClosed = false
+            // Блокируем системный titlebar-драг окна, чтобы перетаскивание вкладок в верхней панели
+            // никогда не двигало само окно; перемещение окна разрешено только через TitlebarEmptySpaceView.
+            window.isMovableByWindowBackground = false
+            window.isMovable = false
 
             // Снимаем фокус с поля поиска (или любого текстового поля), если пользователь кликнул в другую область окна
             clickOutsideMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
@@ -353,7 +357,25 @@ struct MainShellView: View {
                     TabStripView(
                         themeMode: appState.config.appearance.themeMode,
                         onSelectTheme: { mode in appState.setThemeMode(mode) },
-                        onToggleWindowZoom: { appState.toggleWindowZoom() }
+                        onToggleWindowZoom: { appState.toggleWindowZoom() },
+                        onOpenNewHomeTab: {
+                            appState.selectedSection = .home
+                            tabManager.showCatalogHome()
+                            let hadSearchOrCategory = !appState.searchQuery.isEmpty
+                                || !appState.searchSuggestions.isEmpty
+                                || appState.filter.contentType != nil
+                                || appState.filter.genre != nil
+                                || appState.filter.year != nil
+                            appState.searchQuery = ""
+                            appState.searchSuggestions = []
+                            appState.filter.contentType = nil
+                            appState.filter.genre = nil
+                            appState.filter.year = nil
+                            appState.filter.page = 1
+                            if hadSearchOrCategory {
+                                appState.switchCatalogPage(force: false)
+                            }
+                        }
                     )
 
                     HStack(spacing: 0) {
@@ -382,6 +404,14 @@ struct MainShellView: View {
                             .opacity(activeSection == .home ? 1 : 0)
                             .allowsHitTesting(activeSection == .home)
                             .zIndex(activeSection == .home ? 2 : 0)
+
+                            if visitedSections.contains(.collections) {
+                                CollectionsView(isActive: activeSection == .collections)
+                                    .background(canvasBG)
+                                    .opacity(activeSection == .collections ? 1 : 0)
+                                    .allowsHitTesting(activeSection == .collections)
+                                    .zIndex(activeSection == .collections ? 2 : 0)
+                            }
 
                             if visitedSections.contains(.updates) {
                                 LatestUpdatesView()
@@ -416,7 +446,7 @@ struct MainShellView: View {
                             }
 
                             if visitedSections.contains(.downloads) {
-                                DownloadsView()
+                                DownloadsView(isActive: activeSection == .downloads)
                                     .background(canvasBG)
                                     .opacity(activeSection == .downloads ? 1 : 0)
                                     .allowsHitTesting(activeSection == .downloads)

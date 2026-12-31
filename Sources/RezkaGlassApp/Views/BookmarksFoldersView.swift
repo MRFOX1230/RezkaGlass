@@ -242,8 +242,10 @@ struct BookmarksFoldersView: View {
                                         onRemoveFromCurrentFolder: { Task { await appState.removeBookmarkFromCurrentFolder(item) } },
                                         isLiked: appState.isTitleLiked(item),
                                         isDisliked: appState.isTitleDisliked(item),
+                                        isBookmarked: true,
                                         onToggleLike: { appState.toggleLikeForTitle(item) },
                                         onToggleDislike: { appState.toggleDislikeForTitle(item) },
+                                        onQuickBookmark: { Task { await appState.removeBookmarkFromCurrentFolder(item) } },
                                         fixedPosterHeight: computedPosterH,
                                         enableContextMenu: true
                                     )

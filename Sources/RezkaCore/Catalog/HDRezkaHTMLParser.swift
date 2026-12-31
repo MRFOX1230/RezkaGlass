@@ -1042,6 +1042,54 @@ public enum HDRezkaHTMLParser {
         return allMatches(in: cell, pattern: #"<a[^>]*>(.*?)</a>"#).map(cleanHTML).filter { !$0.isEmpty }
     }
 
+    public static func parseCollections(from html: String, baseURL: URL) -> [CollectionItem] {
+        guard !AntiBotDetector.isChallengePage(html: html) else {
+            return []
+        }
+
+        let blocks = html.components(separatedBy: "b-content__collections_item\"")
+        guard blocks.count > 1 else { return [] }
+
+        var items: [CollectionItem] = []
+        items.reserveCapacity(blocks.count - 1)
+        var seenIds = Set<String>()
+
+        for block in blocks.dropFirst() {
+            let slice = String(block.prefix(1600))
+            guard let rawHref = firstMatch(in: slice, pattern: #"data-url="([^"]+)""#)
+                    ?? firstMatch(in: slice, pattern: #"<a[^>]+href="([^"]+)""#),
+                  let pageURL = resolveURL(rawHref, baseURL: baseURL) else {
+                continue
+            }
+
+            let rawTitle = firstMatch(in: slice, pattern: #"class="title"[^>]*>(.*?)</a>"#)
+                ?? firstMatch(in: slice, pattern: #"<a[^>]*>(.*?)</a>"#)
+                ?? firstMatch(in: slice, pattern: #"alt="([^"]+)""#)
+                ?? ""
+            let title = cleanHTML(rawTitle)
+            guard !title.isEmpty, !AntiBotDetector.isChallengePage(html: title) else { continue }
+
+            let coverRaw = firstMatch(in: slice, pattern: #"<img[^>]+data-src="([^"]+)""#)
+                ?? firstMatch(in: slice, pattern: #"<img[^>]+src="([^"]+)""#)
+            let coverURL = coverRaw.flatMap { resolveURL($0, baseURL: baseURL) }
+
+            let count = firstMatch(in: slice, pattern: #"class="num"[^>]*>\s*(\d+)\s*<"#)
+                .flatMap(Int.init)
+
+            let id = pageURL.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !id.isEmpty, seenIds.insert(id).inserted else { continue }
+
+            items.append(CollectionItem(
+                id: id,
+                title: title,
+                url: pageURL,
+                coverURL: coverURL,
+                count: count
+            ))
+        }
+        return items
+    }
+
     public static func parseCommentsAJAXHasNextPage(navigationHTML: String, currentPage: Int) -> Bool {
         if navigationHTML.contains("b-navigation__next") {
             return true

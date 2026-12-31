@@ -319,7 +319,6 @@ private struct ServerHistoryRowView: View, Equatable {
                         .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .help("Открыть в фоновой вкладке")
 
                 Button(action: onRemove) {
                     Image(systemName: "trash")
@@ -327,14 +326,9 @@ private struct ServerHistoryRowView: View, Equatable {
                         .foregroundStyle(palette.secondaryText)
                         .frame(width: 32, height: 28)
                         .background(palette.subtleFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(palette.border, lineWidth: 0.6)
-                        )
                         .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .help("Удалить запись из истории на сервере HDRezka")
 
                 Button(action: onContinueFullscreen) {
                     Text("Продолжить")
@@ -346,7 +340,6 @@ private struct ServerHistoryRowView: View, Equatable {
                         .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .help("Сразу открыть нужную серию с места остановки во весь экран")
             }
         }
         .padding(.horizontal, 14)

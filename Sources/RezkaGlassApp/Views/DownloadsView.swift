@@ -2,20 +2,63 @@ import SwiftUI
 import AppKit
 import RezkaCore
 
-/// Раздел «Загрузки» (установленные офлайн-тайтлы + активные загрузки с прогрессом серии и остатком серий).
+/// Раздел «Загрузки»: активные загрузки с прогрессом + 6-колоночная сетка установленных офлайн-тайтлов
+/// с большими постерами 2:3, информацией о занятой памяти, количестве серий и озвучке.
 struct DownloadsView: View {
     @Environment(\.themePalette) private var palette
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var downloadManager: DownloadManager
+    var isActive: Bool = true
+
+    private let gridColumnCount: Int = 6
+
+    private struct DownloadRowChunk: Identifiable {
+        let id: String
+        let records: [OfflineTitleRecord]
+    }
+
+    private func chunkRecords(_ source: [OfflineTitleRecord], columns: Int) -> [DownloadRowChunk] {
+        guard !source.isEmpty, columns > 0 else { return [] }
+        var result: [DownloadRowChunk] = []
+        result.reserveCapacity((source.count + columns - 1) / columns)
+        var idx = 0
+        while idx < source.count {
+            let end = min(idx + columns, source.count)
+            let slice = Array(source[idx..<end])
+            result.append(DownloadRowChunk(id: "\(slice[0].id)-\(idx)-\(columns)", records: slice))
+            idx = end
+        }
+        return result
+    }
 
     var body: some View {
+        let totalOccupiedBytes = downloadManager.offlineTitles.reduce(Int64(0)) { $0 + $1.totalBytes }
+        let totalTitlesCount = downloadManager.offlineTitles.count
+        let totalEpisodesCount = downloadManager.offlineTitles.reduce(0) { $0 + $1.episodes.filter(\.fileExistsOnDisk).count }
+
         VStack(spacing: 0) {
             HStack(spacing: 14) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Загрузки")
-                        .font(.system(size: 24, weight: .bold))
-                        .foregroundStyle(palette.primaryText)
-                    Text("Установленные офлайн-тайтлы · папка: \(appState.config.resolvedDownloadsDirectoryURL.path)")
+                    HStack(spacing: 10) {
+                        Text("Загрузки")
+                            .font(.system(size: 24, weight: .bold))
+                            .foregroundStyle(palette.primaryText)
+
+                        if totalTitlesCount > 0 {
+                            HStack(spacing: 5) {
+                                Image(systemName: "internaldrive.fill")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text("\(Self.formatBytes(totalOccupiedBytes)) · \(totalTitlesCount) тайтл.")
+                                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            }
+                            .foregroundStyle(palette.accent)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(palette.accent.opacity(0.14), in: Capsule())
+                        }
+                    }
+
+                    Text("Офлайн-библиотека (\(totalEpisodesCount) файл.) · папка: \(appState.config.resolvedDownloadsDirectoryURL.path)")
                         .font(.system(size: 13))
                         .foregroundStyle(palette.secondaryText)
                         .lineLimit(1)
@@ -63,7 +106,7 @@ struct DownloadsView: View {
                     Text("Пока нет скачанных тайтлов")
                         .font(.system(size: 18, weight: .bold))
                         .foregroundStyle(palette.primaryText)
-                    Text("Откройте любой фильм или сериал и нажмите «Скачать» (одиночная серия или фильм) — он появится здесь и будет доступен полностью офлайн.")
+                    Text("Откройте любой фильм или сериал и нажмите «Скачать» — он появится здесь и будет доступен полностью офлайн.")
                         .font(.system(size: 14))
                         .foregroundStyle(palette.secondaryText)
                         .multilineTextAlignment(.center)
@@ -72,48 +115,78 @@ struct DownloadsView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .padding(.top, 90)
             } else {
+                let rowChunks = chunkRecords(completedOnly, columns: gridColumnCount)
                 GeometryReader { scrollGeo in
-                let viewportW = max(320, scrollGeo.size.width)
-                ScrollView(.vertical, showsIndicators: true) {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        if !activeTitleIds.isEmpty {
-                            Text("ЗАГРУЖАЮТСЯ СЕЙЧАС")
-                                .font(.system(size: 11.5, weight: .bold))
-                                .tracking(0.6)
-                                .foregroundStyle(palette.accent)
-                                .padding(.top, 6)
-                                .padding(.bottom, 2)
+                    let viewportW = max(320, scrollGeo.size.width)
+                    let contentW = max(320, viewportW - 52)
+                    let cardSpacing: CGFloat = 16
+                    let cardW = floor(max(100, (contentW - cardSpacing * CGFloat(gridColumnCount - 1)) / CGFloat(gridColumnCount)))
+                    let computedPosterH = round(cardW * 1.5)
+                    let rowHeight = computedPosterH + 74
 
-                            ForEach(activeTitleIds, id: \.self) { titleId in
-                                activeTitleDownloadRow(titleId: titleId)
+                    ScrollView(.vertical, showsIndicators: true) {
+                        LazyVStack(alignment: .leading, spacing: 14) {
+                            if !activeTitleIds.isEmpty {
+                                Text("ЗАГРУЖАЮТСЯ СЕЙЧАС")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                    .tracking(0.6)
+                                    .foregroundStyle(palette.accent)
+                                    .padding(.top, 4)
+
+                                ForEach(activeTitleIds, id: \.self) { titleId in
+                                    activeTitleDownloadRow(titleId: titleId)
+                                        .frame(width: contentW, alignment: .leading)
+                                }
+                            }
+
+                            if !completedOnly.isEmpty {
+                                Text("УСТАНОВЛЕННЫЕ ОФЛАЙН")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                    .tracking(0.6)
+                                    .foregroundStyle(palette.secondaryText)
+                                    .padding(.top, activeTitleIds.isEmpty ? 4 : 12)
+
+                                ForEach(rowChunks) { chunk in
+                                    OfflineTitleChunkRowView(
+                                        isActive: isActive,
+                                        chunkID: chunk.id,
+                                        records: chunk.records,
+                                        cardWidth: cardW,
+                                        posterHeight: computedPosterH,
+                                        palette: palette,
+                                        onOpen: { rec in
+                                            appState.openOfflineTitle(rec)
+                                        },
+                                        onRevealInFinder: { rec in
+                                            if let folder = downloadManager.folderURL(for: rec.id) {
+                                                NSWorkspace.shared.activateFileViewerSelecting([folder])
+                                            }
+                                        },
+                                        onDelete: { rec in
+                                            downloadManager.deleteTitle(titleId: rec.id)
+                                        }
+                                    )
+                                    .equatable()
+                                    .frame(width: contentW, height: rowHeight, alignment: .topLeading)
+                                }
                             }
                         }
-
-                        if !completedOnly.isEmpty {
-                            Text("УСТАНОВЛЕННЫЕ ОФЛАЙН")
-                                .font(.system(size: 11.5, weight: .bold))
-                                .tracking(0.6)
-                                .foregroundStyle(palette.secondaryText)
-                                .padding(.top, activeTitleIds.isEmpty ? 6 : 16)
-                                .padding(.bottom, 2)
-
-                            ForEach(completedOnly) { record in
-                                offlineTitleRow(record: record)
-                            }
-                        }
+                        .padding(.horizontal, 26)
+                        .padding(.top, 6)
+                        .padding(.bottom, 26)
+                        .frame(width: viewportW, alignment: .leading)
+                        .background(
+                            VerticalScrollElasticityLock()
+                                .frame(width: 0, height: 0)
+                                .allowsHitTesting(false)
+                        )
                     }
-                    .padding(.horizontal, 26)
-                    .padding(.bottom, 24)
-                    .frame(width: viewportW, alignment: .leading)
-                    .background(
-                        VerticalScrollElasticityLock()
-                            .frame(width: 0, height: 0)
-                            .allowsHitTesting(false)
-                    )
-                }
-                .frame(width: scrollGeo.size.width, height: scrollGeo.size.height)
+                    .frame(width: scrollGeo.size.width, height: scrollGeo.size.height)
                 }
             }
+        }
+        .task {
+            PosterImageCache.shared.prefetch(urls: downloadManager.offlineTitles.compactMap(\.posterDisplayURL))
         }
     }
 
@@ -212,92 +285,6 @@ struct DownloadsView: View {
         )
     }
 
-    private func offlineTitleRow(record: OfflineTitleRecord) -> some View {
-        let item = record.detailSnapshot.item
-        let validCount = record.episodes.filter(\.fileExistsOnDisk).count
-        let dubsText = record.downloadedDubbingNames.joined(separator: ", ")
-
-        return HStack(spacing: 14) {
-            CachedPosterView(url: record.posterDisplayURL, title: item.title, cornerRadius: 8)
-                .frame(width: 54, height: 80)
-
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 8) {
-                    Text(item.title)
-                        .font(.system(size: 15.5, weight: .bold))
-                        .foregroundStyle(palette.primaryText)
-                        .lineLimit(1)
-                    if let y = item.year {
-                        Text(String(y))
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(palette.secondaryText)
-                    }
-                    Text("Офлайн")
-                        .font(.system(size: 10.5, weight: .bold))
-                        .foregroundStyle(.green)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Color.green.opacity(0.16), in: Capsule())
-                }
-
-                HStack(spacing: 8) {
-                    Text(record.detailSnapshot.isSeriesPlayer ? "Скачано серий: \(validCount)" : "Фильм скачан")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(palette.accent)
-                    Text("· \(Self.formatBytes(record.totalBytes))")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(palette.secondaryText)
-                    if !dubsText.isEmpty {
-                        Text("· \(dubsText)")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(palette.mutedText)
-                            .lineLimit(1)
-                    }
-                }
-            }
-
-            Spacer()
-
-            HStack(spacing: 8) {
-                Button("Открыть") {
-                    appState.openOfflineTitle(record)
-                }
-                .buttonStyle(.borderedProminent)
-
-                if let folder = downloadManager.folderURL(for: record.id) {
-                    Button {
-                        NSWorkspace.shared.activateFileViewerSelecting([folder])
-                    } label: {
-                        Image(systemName: "folder")
-                    }
-                    .buttonStyle(.bordered)
-                    .help("Показать в Finder")
-                }
-
-                Button(role: .destructive) {
-                    downloadManager.deleteTitle(titleId: record.id)
-                } label: {
-                    Image(systemName: "trash")
-                }
-                .buttonStyle(.bordered)
-                .help("Удалить скачанные файлы с диска")
-            }
-        }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(palette.isDark ? Color.white.opacity(0.05) : Color.white.opacity(0.84))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .strokeBorder(palette.border, lineWidth: 0.75)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .onTapGesture {
-            appState.openOfflineTitle(record)
-        }
-    }
-
     private func statusLabel(for job: DownloadJob) -> String {
         switch job.status {
         case .queued:
@@ -319,10 +306,198 @@ struct DownloadsView: View {
         }
     }
 
-    private static func formatBytes(_ bytes: Int64) -> String {
+    fileprivate static func formatBytes(_ bytes: Int64) -> String {
         let formatter = ByteCountFormatter()
         formatter.allowedUnits = [.useMB, .useGB]
         formatter.countStyle = .file
         return formatter.string(fromByteCount: max(0, bytes))
+    }
+}
+
+private struct OfflineTitleChunkRowView: View, Equatable {
+    let isActive: Bool
+    let chunkID: String
+    let records: [OfflineTitleRecord]
+    let cardWidth: CGFloat
+    let posterHeight: CGFloat
+    let palette: ThemePalette
+    let onOpen: (OfflineTitleRecord) -> Void
+    let onRevealInFinder: (OfflineTitleRecord) -> Void
+    let onDelete: (OfflineTitleRecord) -> Void
+
+    static func == (lhs: OfflineTitleChunkRowView, rhs: OfflineTitleChunkRowView) -> Bool {
+        if !lhs.isActive && !rhs.isActive && lhs.palette.isDark == rhs.palette.isDark {
+            return true
+        }
+        return lhs.isActive == rhs.isActive
+            && lhs.chunkID == rhs.chunkID
+            && lhs.records.count == rhs.records.count
+            && lhs.records.map(\.totalBytes) == rhs.records.map(\.totalBytes)
+            && lhs.records.map(\.episodes.count) == rhs.records.map(\.episodes.count)
+            && lhs.cardWidth == rhs.cardWidth
+            && lhs.posterHeight == rhs.posterHeight
+            && lhs.palette.isDark == rhs.palette.isDark
+    }
+
+    var body: some View {
+        let cardTotalHeight = posterHeight + 74
+        HStack(alignment: .top, spacing: 16) {
+            ForEach(records) { record in
+                OfflineTitleGridCardView(
+                    record: record,
+                    cardWidth: cardWidth,
+                    posterHeight: posterHeight,
+                    palette: palette,
+                    onOpen: { onOpen(record) },
+                    onRevealInFinder: { onRevealInFinder(record) },
+                    onDelete: { onDelete(record) }
+                )
+                .equatable()
+                .frame(width: cardWidth, height: cardTotalHeight, alignment: .topLeading)
+            }
+        }
+    }
+}
+
+private struct OfflineTitleGridCardView: View, Equatable {
+    let record: OfflineTitleRecord
+    let cardWidth: CGFloat
+    let posterHeight: CGFloat
+    let palette: ThemePalette
+    let onOpen: () -> Void
+    let onRevealInFinder: () -> Void
+    let onDelete: () -> Void
+
+    static func == (lhs: OfflineTitleGridCardView, rhs: OfflineTitleGridCardView) -> Bool {
+        lhs.record.id == rhs.record.id
+            && lhs.record.totalBytes == rhs.record.totalBytes
+            && lhs.record.episodes.count == rhs.record.episodes.count
+            && lhs.record.localPosterPath == rhs.record.localPosterPath
+            && lhs.cardWidth == rhs.cardWidth
+            && lhs.posterHeight == rhs.posterHeight
+            && lhs.palette.isDark == rhs.palette.isDark
+    }
+
+    var body: some View {
+        let item = record.detailSnapshot.item
+        let validEpisodes = record.episodes.filter(\.fileExistsOnDisk)
+        let validCount = validEpisodes.count
+        let sizeText = DownloadsView.formatBytes(record.totalBytes)
+        let qualityText = validEpisodes.first?.quality.rawValue ?? ""
+        let dubNames = record.downloadedDubbingNames
+        let dubLabel: String = {
+            if dubNames.count > 1 { return "\(dubNames.count) озвучки" }
+            return dubNames.first ?? ""
+        }()
+
+        VStack(alignment: .leading, spacing: 9) {
+            ZStack(alignment: .topLeading) {
+                CachedPosterView(url: record.posterDisplayURL, title: item.title, cornerRadius: 13)
+                    .frame(width: cardWidth, height: posterHeight)
+
+                // Нижний градиент для читаемости бейджа серий и качества
+                LinearGradient(
+                    colors: [Color.clear, Color.black.opacity(0.72)],
+                    startPoint: .center,
+                    endPoint: .bottom
+                )
+                .cornerRadius(13)
+                .allowsHitTesting(false)
+
+                VStack(alignment: .leading, spacing: 0) {
+                    // Верхний ряд: объём на диске слева + быстрые кнопки Finder / Удалить справа
+                    HStack(spacing: 4) {
+                        HStack(spacing: 3.5) {
+                            Image(systemName: "internaldrive.fill")
+                                .font(.system(size: 9, weight: .bold))
+                            Text(sizeText)
+                                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3.5)
+                        .background(Color.black.opacity(0.72), in: Capsule())
+
+                        Spacer(minLength: 4)
+
+                        HStack(spacing: 4) {
+                            Button(action: onRevealInFinder) {
+                                Image(systemName: "folder.fill")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(.white.opacity(0.9))
+                                    .frame(width: 24, height: 24)
+                                    .background(Color.black.opacity(0.68), in: Circle())
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Button(action: onDelete) {
+                                Image(systemName: "trash.fill")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(.red.opacity(0.95))
+                                    .frame(width: 24, height: 24)
+                                    .background(Color.black.opacity(0.68), in: Circle())
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    Spacer()
+
+                    // Нижний ряд: статус (кол-во серий / фильм) + качество
+                    HStack(spacing: 5) {
+                        Text(record.detailSnapshot.isSeriesPlayer ? "\(validCount) сер." : "Фильм")
+                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.green.opacity(0.84), in: Capsule())
+
+                        if !qualityText.isEmpty {
+                            Text(qualityText)
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(Color.black.opacity(0.65), in: Capsule())
+                        }
+                    }
+                }
+                .padding(9)
+            }
+            .frame(width: cardWidth, height: posterHeight)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(palette.primaryText)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+
+                HStack(spacing: 4) {
+                    if let y = item.year {
+                        Text(String(y))
+                    }
+                    if !dubLabel.isEmpty {
+                        Text("· \(dubLabel)")
+                    }
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(palette.secondaryText)
+                .lineLimit(1)
+            }
+            .frame(width: cardWidth, height: 65, alignment: .topLeading)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            onOpen()
+        }
+        .contextMenu {
+            Button("Открыть офлайн", action: onOpen)
+            Button("Показать в Finder", action: onRevealInFinder)
+            Divider()
+            Button("Удалить с диска", role: .destructive, action: onDelete)
+        }
     }
 }

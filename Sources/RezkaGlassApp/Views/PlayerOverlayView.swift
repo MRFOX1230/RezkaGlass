@@ -26,6 +26,28 @@ struct PlayerOverlayView: View {
 
     private let speeds: [Double] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
 
+    private var isDockVisible: Bool {
+        !player.isHoldSpeedActive && (
+            isHUDVisible
+            || showEpisodesDrawer
+            || showDubbingPopover
+            || showQualityPopover
+            || showSpeedPopover
+            || showEnhancementPopover
+            || showSubtitlePopover
+            || showBufferPopover
+            || !player.isPlaying
+        )
+    }
+
+    private var dockMaxWidth: CGFloat {
+        appState.isPlayerFullscreen ? .infinity : 1040
+    }
+
+    private var dockHorizontalPadding: CGFloat {
+        appState.isPlayerFullscreen ? 22 : 20
+    }
+
     var body: some View {
         ZStack {
             if showStatsOverlay {
@@ -57,6 +79,9 @@ struct PlayerOverlayView: View {
             PlayerSkipSegmentBanner(
                 detail: detail,
                 showEpisodesDrawer: showEpisodesDrawer,
+                isDockVisible: isDockVisible,
+                dockMaxWidth: dockMaxWidth,
+                dockHorizontalPadding: dockHorizontalPadding,
                 onInteraction: onInteraction
             )
             .zIndex(20)
@@ -66,30 +91,69 @@ struct PlayerOverlayView: View {
                     Spacer()
                     HStack {
                         Spacer()
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Следующая серия через \(countdown) с")
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(.cyan)
-                            Text("Сезон \(next.season) · \(next.title)")
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundStyle(.white)
+                        VStack(alignment: .leading, spacing: 11) {
                             HStack(spacing: 8) {
-                                Button("Смотреть сейчас") {
-                                    appState.playNextEpisodeNow()
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(Color.cyan)
+                                        .frame(width: 6, height: 6)
+                                    Text("СЛЕДУЮЩАЯ СЕРИЯ · \(countdown) с")
+                                        .font(.system(size: 10.5, weight: .heavy, design: .rounded))
+                                        .tracking(0.5)
+                                        .foregroundStyle(.white.opacity(0.75))
                                 }
-                                .buttonStyle(.borderedProminent)
-                                Button("Отмена") {
+
+                                Spacer(minLength: 10)
+
+                                Button {
+                                    onInteraction()
                                     appState.cancelNextEpisodeCountdown()
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                        .foregroundStyle(.white.opacity(0.72))
+                                        .frame(width: 24, height: 24)
+                                        .background(Color.white.opacity(0.12), in: Circle())
+                                        .contentShape(Circle())
                                 }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(.plain)
                             }
+
+                            Text("Сезон \(next.season) · \(next.title)")
+                                .font(.system(size: 15.5, weight: .bold))
+                                .foregroundStyle(.white)
+                                .lineLimit(2)
+
+                            Button {
+                                onInteraction()
+                                appState.playNextEpisodeNow()
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "play.fill")
+                                        .font(.system(size: 12.5, weight: .bold))
+                                    Text("Смотреть сейчас")
+                                        .font(.system(size: 13.5, weight: .bold))
+                                }
+                                .foregroundStyle(.black)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9.5)
+                                .background(Color.white, in: Capsule())
+                                .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
                         }
                         .padding(16)
-                        .liquidGlass(cornerRadius: 14, material: .hudWindow, tintOpacity: 0.14, forceDarkCinema: true)
-                        .padding(.trailing, 20)
-                        .padding(.bottom, isHUDVisible ? 112 : 28)
+                        .frame(width: 268)
+                        .liquidGlass(cornerRadius: 20, material: .hudWindow, tintOpacity: 0.10, forceDarkCinema: true)
+                        .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
                     }
+                    .frame(maxWidth: dockMaxWidth)
+                    .padding(.horizontal, dockHorizontalPadding)
+                    .padding(.bottom, showEpisodesDrawer ? 282 : (isDockVisible ? 146 : 24))
                 }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .animation(.easeOut(duration: 0.22), value: isDockVisible)
+                .zIndex(25)
             }
 
             if let toast = player.governorToastMessage {
@@ -110,23 +174,27 @@ struct PlayerOverlayView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            // Центральная кнопка запуска (изолирована от тиков currentTime)
-            if !player.isPlaying && appState.streamDiagnosis == nil && player.lastStreamError == nil && player.isLibMPVAvailable {
+            // Центральная кнопка запуска (изолирована от тиков currentTime; скрыта, когда идёт переход на следующую серию)
+            if !player.isPlaying
+                && appState.nextEpisodeCandidate == nil
+                && appState.streamDiagnosis == nil
+                && player.lastStreamError == nil
+                && player.isLibMPVAvailable {
                 PlayerCenterPlayButton(onInteraction: onInteraction)
             }
 
-            if !player.isHoldSpeedActive && (isHUDVisible || showEpisodesDrawer || showDubbingPopover || showQualityPopover || showSpeedPopover || showEnhancementPopover || showSubtitlePopover || showBufferPopover || !player.isPlaying) {
+            if isDockVisible {
                 VStack(spacing: 10) {
                     Spacer()
 
                     if showEpisodesDrawer && !detail.seasons.isEmpty {
                         episodesDrawerPanel
-                            .padding(.horizontal, 20)
+                            .padding(.horizontal, dockHorizontalPadding)
                             .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
 
                     floatingDock
-                        .padding(.horizontal, 20)
+                        .padding(.horizontal, dockHorizontalPadding)
                         .padding(.bottom, 16)
                 }
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -443,6 +511,9 @@ struct PlayerOverlayView: View {
                                 .padding(.horizontal, 4)
                             ForEach(appState.availableQualitiesForActiveStream) { q in
                                 let isSelected = appState.effectiveSelectedQuality == q
+                                let isOfflineDownloaded = (q != .auto) && (appState.activeStreamBundle?.sources.contains(where: {
+                                    $0.quality == q && ($0.mp4URL?.isFileURL == true)
+                                }) == true)
                                 Button {
                                     showQualityPopover = false
                                     onInteraction()
@@ -455,7 +526,21 @@ struct PlayerOverlayView: View {
                                              ? (appState.activeStreamBundle?.maxAvailableQuality.map { "Авто (\($0.rawValue))" } ?? "Авто")
                                              : q.rawValue)
                                             .font(.system(size: 13.5, weight: isSelected ? .bold : .regular))
-                                        Spacer()
+                                            .lineLimit(1)
+                                        Spacer(minLength: 6)
+                                        if isOfflineDownloaded {
+                                            HStack(spacing: 3.5) {
+                                                Image(systemName: "internaldrive.fill")
+                                                    .font(.system(size: 8.5, weight: .bold))
+                                                Text("ОФЛАЙН")
+                                                    .font(.system(size: 9, weight: .heavy, design: .rounded))
+                                            }
+                                            .foregroundStyle(.green)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.green.opacity(0.16), in: Capsule())
+                                            .fixedSize()
+                                        }
                                         if q.isPremiumTier || (q == .auto && (appState.activeStreamBundle?.maxAvailableQuality?.isPremiumTier == true)) {
                                             Text("ULTRA")
                                                 .font(.system(size: 9.5, weight: .heavy, design: .rounded))
@@ -463,6 +548,7 @@ struct PlayerOverlayView: View {
                                                 .padding(.horizontal, 6)
                                                 .padding(.vertical, 2)
                                                 .background(Color.amberGold.opacity(0.16), in: Capsule())
+                                                .fixedSize()
                                         }
                                     }
                                     .padding(.horizontal, 10)
@@ -477,7 +563,7 @@ struct PlayerOverlayView: View {
                             }
                         }
                         .padding(14)
-                        .frame(width: 260)
+                        .frame(width: 296)
                         .playerCinemaPopoverSurface()
                     }
 
@@ -562,11 +648,11 @@ struct PlayerOverlayView: View {
                 }
             }
         }
-        .padding(.horizontal, 22)
+        .padding(.horizontal, appState.isPlayerFullscreen ? 26 : 22)
         .padding(.vertical, 15)
-        .liquidGlass(cornerRadius: 20, material: .hudWindow, tintOpacity: 0.10, forceDarkCinema: true)
+        .liquidGlass(cornerRadius: 20, material: .hudWindow, tintOpacity: 0.10, forceDarkCinema: true, clipContent: false)
         .environment(\.colorScheme, .dark)
-        .frame(maxWidth: 1040)
+        .frame(maxWidth: dockMaxWidth)
     }
 
     /// Единое структурированное меню настроек плеера (Скорость, Субтитры, Перемотка, PiP, Статистика).
@@ -898,7 +984,7 @@ struct PlayerOverlayView: View {
         .padding(.vertical, 12)
         .liquidGlass(cornerRadius: 16, material: .hudWindow, tintOpacity: 0.12, forceDarkCinema: true)
         .environment(\.colorScheme, .dark)
-        .frame(maxWidth: 960)
+        .frame(maxWidth: dockMaxWidth)
     }
 
     private func episodeSubtitleName(season: Int, episode: Int) -> String? {
@@ -1240,6 +1326,9 @@ private struct PlayerSkipSegmentBanner: View {
     @EnvironmentObject private var player: MPVEngine
     let detail: MediaDetail
     let showEpisodesDrawer: Bool
+    let isDockVisible: Bool
+    let dockMaxWidth: CGFloat
+    let dockHorizontalPadding: CGFloat
     let onInteraction: () -> Void
 
     @LocalState private var dismissedSkipSegmentIDs: Set<String> = []
@@ -1270,7 +1359,7 @@ private struct PlayerSkipSegmentBanner: View {
     private func scheduleSkipButtonAutoHide(for segmentID: String) {
         skipAutoHideTask?.cancel()
         skipAutoHideTask = Task {
-            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
             guard !Task.isCancelled else { return }
             if visibleSkipSegmentID == segmentID && player.isPlaying {
                 visibleSkipSegmentID = nil
@@ -1280,7 +1369,9 @@ private struct PlayerSkipSegmentBanner: View {
 
     var body: some View {
         ZStack {
-            if let activeSkip = currentSkipSegment, visibleSkipSegmentID == activeSkip.id {
+            if appState.nextEpisodeCandidate == nil,
+               let activeSkip = currentSkipSegment,
+               visibleSkipSegmentID == activeSkip.id {
                 VStack {
                     Spacer()
                     HStack {
@@ -1301,28 +1392,30 @@ private struct PlayerSkipSegmentBanner: View {
                                     player.seek(to: activeSkip.endSeconds)
                                 }
                             } label: {
-                                HStack(spacing: 8) {
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(skipButtonLabel(for: activeSkip))
-                                            .font(.system(size: 13.5, weight: .bold))
-                                        Text("→ \(formatPlayerClock(activeSkip.endSeconds))")
-                                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                            .foregroundStyle(.cyan)
-                                    }
+                                HStack(spacing: 9) {
+                                    Text(skipButtonLabel(for: activeSkip))
+                                        .font(.system(size: 13.5, weight: .bold))
+                                        .foregroundStyle(.black)
+                                    Text(formatPlayerClock(activeSkip.endSeconds))
+                                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(.black.opacity(0.62))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.black.opacity(0.08), in: Capsule())
                                     Image(systemName: "forward.end.fill")
-                                        .font(.system(size: 13, weight: .bold))
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundStyle(.black)
                                 }
-                                .foregroundStyle(.white)
-                                .padding(.leading, 15)
-                                .padding(.trailing, 11)
-                                .padding(.vertical, 9)
+                                .padding(.leading, 16)
+                                .padding(.trailing, 12)
+                                .padding(.vertical, 10)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
 
-                            Divider()
-                                .frame(height: 22)
-                                .background(Color.white.opacity(0.2))
+                            Rectangle()
+                                .fill(Color.black.opacity(0.14))
+                                .frame(width: 1, height: 18)
 
                             Button {
                                 onInteraction()
@@ -1332,23 +1425,26 @@ private struct PlayerSkipSegmentBanner: View {
                             } label: {
                                 Image(systemName: "xmark")
                                     .font(.system(size: 11, weight: .bold))
-                                    .foregroundStyle(.white.opacity(0.72))
-                                    .padding(.horizontal, 10)
+                                    .foregroundStyle(.black.opacity(0.55))
+                                    .padding(.leading, 10)
+                                    .padding(.trailing, 13)
                                     .padding(.vertical, 10)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .help("Скрыть подсказку")
                         }
-                        .liquidGlass(cornerRadius: 13, material: .hudWindow, tintOpacity: 0.16, forceDarkCinema: true)
-                        .padding(.trailing, 22)
-                        .padding(.bottom, showEpisodesDrawer ? 248 : 116)
+                        .background(Color.white.opacity(0.95), in: Capsule())
+                        .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
                     }
+                    .frame(maxWidth: dockMaxWidth)
+                    .padding(.horizontal, dockHorizontalPadding)
+                    .padding(.bottom, showEpisodesDrawer ? 282 : (isDockVisible ? 146 : 24))
                 }
-                .transition(.move(edge: .trailing).combined(with: .opacity))
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .animation(.easeOut(duration: 0.2), value: visibleSkipSegmentID)
+        .animation(.easeOut(duration: 0.22), value: isDockVisible)
         .onChange(of: detail.item.id) { _, _ in
             dismissedSkipSegmentIDs.removeAll()
             visibleSkipSegmentID = nil

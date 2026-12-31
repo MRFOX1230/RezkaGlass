@@ -541,6 +541,45 @@ public actor CatalogClient {
         }
     }
 
+    public func fetchCollections(page: Int = 1) async throws -> (items: [CollectionItem], hasMore: Bool) {
+        let base = config.resolvedBaseURL
+        let path = page > 1 ? "/collections/page/\(page)/" : "/collections/"
+        let url = base.appendingPathComponent(path)
+        do {
+            let html = try await fetchHTML(url: url)
+            let items = HDRezkaHTMLParser.parseCollections(from: html, baseURL: base)
+            let hasMore = !items.isEmpty && HDRezkaHTMLParser.hasNextPage(in: html, currentPage: page)
+            return (items, hasMore)
+        } catch CatalogClientError.httpStatus(404) {
+            return ([], false)
+        }
+    }
+
+    public func fetchCollectionItems(
+        collectionURL: URL,
+        page: Int = 1,
+        sort: CatalogSort = .popular
+    ) async throws -> (items: [MediaItem], hasMore: Bool) {
+        let base = config.resolvedBaseURL
+        var path = collectionURL.path
+        if !path.hasPrefix("/") { path = "/" + path }
+        if !path.hasSuffix("/") { path += "/" }
+        if page > 1 {
+            path += "page/\(page)/"
+        }
+        var components = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false)
+        components?.queryItems = [URLQueryItem(name: "filter", value: sort.rawValue)]
+        guard let url = components?.url else { throw CatalogClientError.invalidURL }
+        do {
+            let html = try await fetchHTML(url: url)
+            let items = HDRezkaHTMLParser.parseCatalogItems(from: html, baseURL: base)
+            let hasMore = !items.isEmpty && HDRezkaHTMLParser.hasNextPage(in: html, currentPage: page)
+            return (items, hasMore)
+        } catch CatalogClientError.httpStatus(404) {
+            return ([], false)
+        }
+    }
+
     public func search(query: String, page: Int = 1) async throws -> [MediaItem] {
         try await searchPage(query: query, page: page).items
     }

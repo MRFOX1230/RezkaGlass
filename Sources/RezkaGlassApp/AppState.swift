@@ -8,6 +8,7 @@ import RezkaPlayer
 
 public enum SidebarSection: String, CaseIterable, Identifiable {
     case home = "Главная"
+    case collections = "Подборки"
     case updates = "Последние обновления"
     case bookmarks = "Закладки"
     case history = "История"
@@ -20,6 +21,7 @@ public enum SidebarSection: String, CaseIterable, Identifiable {
     public var iconName: String {
         switch self {
         case .home: return "sparkles.tv"
+        case .collections: return "rectangle.stack.fill"
         case .updates: return "bell.badge"
         case .bookmarks: return "bookmark.fill"
         case .history: return "clock.arrow.circlepath"
@@ -51,8 +53,24 @@ public final class AppState: ObservableObject {
     @Published public var isLoadingMoreBookmarks: Bool = false
     @Published public var bookmarkFolders: [BookmarkFolder] = []
     @Published public var selectedBookmarkFolderId: String?
+    @Published public var bookmarkedTitleIds: Set<String> = []
+    @Published public var bookmarkedRecommendationKeys: Set<String> = []
     @Published public var isLoadingBookmarks: Bool = false
     @Published public var bookmarkActionError: String?
+    @Published public var collections: [CollectionItem] = []
+    @Published public var isLoadingCollections: Bool = false
+    @Published public var isLoadingMoreCollections: Bool = false
+    @Published public var hasMoreCollections: Bool = false
+    @Published public var collectionsError: String?
+    @Published public var selectedCollection: CollectionItem?
+    @Published public var selectedCollectionItems: [MediaItem] = []
+    @Published public var selectedCollectionSort: CatalogSort = .popular
+    @Published public var isLoadingSelectedCollection: Bool = false
+    @Published public var isLoadingMoreSelectedCollection: Bool = false
+    @Published public var hasMoreSelectedCollectionPages: Bool = false
+    private var currentCollectionsPage: Int = 1
+    private var lastCollectionsFetchedAt: Date = .distantPast
+    private var currentSelectedCollectionPage: Int = 1
     @Published public var watchHistory: [MediaItem] = []
     @Published public var serverWatchHistory: [ServerWatchHistoryEntry] = []
     @Published public var isLoadingHistory: Bool = false
@@ -162,6 +180,7 @@ public final class AppState: ObservableObject {
     @Published public var nextEpisodeCandidate: EpisodeInfo?
     @Published public var activeSkipSegments: [SkipSegment] = []
     private var nextEpisodeTask: Task<Void, Never>?
+    private var dismissedNextEpisodeKey: String?
     private var skipDetectTask: Task<Void, Never>?
     private var lastSkipDetectKey: String?
 
@@ -220,6 +239,7 @@ public final class AppState: ObservableObject {
             UserDefaults.standard.set(true, forKey: "rezka.migratedDefaultQualityAutoV3")
         }
         self.config = loadedConfig
+        self.filter = CatalogFilter(sort: loadedConfig.defaultCatalogSort)
         let tabs = TabManager()
         if needsAutoQualityMigration {
             tabs.resetAllTabsQualityToAuto()
@@ -419,7 +439,24 @@ public final class AppState: ObservableObject {
         player.$playbackFinishedEventCount
             .dropFirst()
             .sink { [weak self] _ in
-                self?.triggerNextEpisodeCountdownIfAvailable()
+                self?.triggerNextEpisodeCountdownIfAvailable(seconds: 5, fromEOF: true)
+            }
+            .store(in: &cancellables)
+
+        // Предлагаем следующую серию заранее в последние 12 секунд (во время финальных титров)
+        player.$currentTime
+            .sink { [weak self] time in
+                guard let self,
+                      self.player.isPlaying,
+                      self.nextEpisodeCandidate == nil,
+                      self.player.duration >= 60 else {
+                    return
+                }
+                let remaining = self.player.duration - time
+                if remaining > 0.5 && remaining <= 12.0 {
+                    let secs = max(5, min(12, Int(ceil(remaining))))
+                    self.triggerNextEpisodeCountdownIfAvailable(seconds: secs, fromEOF: false)
+                }
             }
             .store(in: &cancellables)
 
@@ -778,6 +815,16 @@ public final class AppState: ObservableObject {
         try? config.save()
         isSystemDarkMode = Self.detectSystemDarkMode()
         applyAppKitAppearance(mode)
+    }
+
+    public func setDefaultCatalogSort(_ sort: CatalogSort) {
+        config.defaultCatalogSort = sort
+        try? config.save()
+        if filter.sort != sort {
+            filter.sort = sort
+            filter.page = 1
+            Task { await refreshCatalog() }
+        }
     }
 
     private func applyAppKitAppearance(_ mode: AppThemeMode) {
@@ -1216,6 +1263,8 @@ public final class AppState: ObservableObject {
             self.currentBookmarksPage = 1
             let pageResult = try await catalogClient.fetchBookmarksPage(folderId: targetId, page: 1)
             self.bookmarks = pageResult.items
+            self.bookmarkedTitleIds.formUnion(pageResult.items.map(\.id))
+            self.titleReactionsVersion += 1
             self.hasMoreBookmarkPages = pageResult.hasMore
             self.lastBookmarksFetchedAt = Date()
             enrichRatingsInBackground(for: pageResult.items)
@@ -1236,6 +1285,8 @@ public final class AppState: ObservableObject {
             defer { isLoadingBookmarks = false }
             if let pageResult = try? await catalogClient.fetchBookmarksPage(folderId: folderId, page: 1) {
                 self.bookmarks = pageResult.items
+                self.bookmarkedTitleIds.formUnion(pageResult.items.map(\.id))
+                self.titleReactionsVersion += 1
                 self.hasMoreBookmarkPages = pageResult.hasMore
                 enrichRatingsInBackground(for: pageResult.items)
             }
@@ -1312,15 +1363,22 @@ public final class AppState: ObservableObject {
 
     public func removeBookmarkFromCurrentFolder(_ item: MediaItem) async {
         guard let folder = selectedBookmarkFolder else { return }
+        let previousBookmarks = bookmarks
+        bookmarks.removeAll { $0.id == item.id }
+        bookmarkedTitleIds.remove(item.id)
+        detailCache.removeValue(forKey: item.id)
+        titleReactionsVersion += 1
         do {
             try await catalogClient.removeBookmarkFromFolder(postId: item.id, folderId: folder.id)
-            bookmarks.removeAll { $0.id == item.id }
             if let idx = bookmarkFolders.firstIndex(where: { $0.id == folder.id }),
                let cnt = bookmarkFolders[idx].count {
                 bookmarkFolders[idx].count = max(0, cnt - 1)
             }
-            detailCache.removeValue(forKey: item.id)
+            statusBanner = "Удалено из закладок: «\(item.title)»"
         } catch {
+            bookmarks = previousBookmarks
+            bookmarkedTitleIds.insert(item.id)
+            titleReactionsVersion += 1
             bookmarkActionError = error.localizedDescription
         }
     }
@@ -1358,6 +1416,122 @@ public final class AppState: ObservableObject {
         }
     }
 
+    public func isTitleBookmarked(_ item: MediaItem) -> Bool {
+        if bookmarkedTitleIds.contains(item.id) { return true }
+        if detailCache[item.id]?.isBookmarked == true { return true }
+        return false
+    }
+
+    public func isRecommendationBookmarked(_ rec: RankedRecommendation) -> Bool {
+        if let ri = rec.rezkaItem, isTitleBookmarked(ri) { return true }
+        if bookmarkedRecommendationKeys.contains(rec.normalizedKey) { return true }
+        return false
+    }
+
+    /// Быстрое добавление/удаление тайтла в закладки прямо с карточки (1 клик).
+    public func quickToggleBookmark(for item: MediaItem) {
+        guard isAuthenticated || hasMirrorSessionCookies else {
+            statusBanner = "Войдите в аккаунт HDRezka, чтобы добавлять в закладки"
+            return
+        }
+        let wasBookmarked = isTitleBookmarked(item)
+        if wasBookmarked {
+            bookmarkedTitleIds.remove(item.id)
+            bookmarks.removeAll { $0.id == item.id }
+        } else {
+            bookmarkedTitleIds.insert(item.id)
+            if !bookmarks.contains(where: { $0.id == item.id }) {
+                bookmarks.insert(item, at: 0)
+            }
+        }
+        if var cached = detailCache[item.id] {
+            cached.isBookmarked = !wasBookmarked
+            detailCache[item.id] = cached
+        }
+        titleReactionsVersion += 1
+
+        Task {
+            do {
+                var targetFolder = selectedBookmarkFolder ?? bookmarkFolders.first
+                if targetFolder == nil {
+                    if let folders = try? await catalogClient.fetchBookmarkFolders(), !folders.isEmpty {
+                        self.bookmarkFolders = folders
+                        if self.selectedBookmarkFolderId == nil {
+                            self.selectedBookmarkFolderId = folders.first?.id
+                        }
+                        targetFolder = folders.first
+                    }
+                }
+                if let folder = targetFolder {
+                    try await catalogClient.toggleBookmarkInFolder(postId: item.id, folderId: folder.id)
+                } else {
+                    try await catalogClient.toggleBookmarkRemote(postId: item.id)
+                }
+                detailCache.removeValue(forKey: item.id)
+                statusBanner = wasBookmarked
+                    ? "Удалено из закладок: «\(item.title)»"
+                    : "Добавлено в закладки: «\(item.title)»"
+                await refreshBookmarkFoldersAndItems(force: true)
+            } catch {
+                // Откатываем оптимистичное состояние при ошибке
+                if wasBookmarked {
+                    bookmarkedTitleIds.insert(item.id)
+                } else {
+                    bookmarkedTitleIds.remove(item.id)
+                }
+                titleReactionsVersion += 1
+                bookmarkActionError = error.localizedDescription
+            }
+        }
+    }
+
+    /// Быстрое добавление в закладки с карточки рекомендаций (включая IMDb/AniList через умный поиск на HDRezka).
+    public func quickToggleBookmark(for rec: RankedRecommendation) {
+        if let rezkaItem = rec.rezkaItem {
+            quickToggleBookmark(for: rezkaItem)
+            return
+        }
+        guard isAuthenticated || hasMirrorSessionCookies else {
+            statusBanner = "Войдите в аккаунт HDRezka, чтобы добавлять в закладки"
+            return
+        }
+        guard let imdb = rec.imdbItem else { return }
+        let key = rec.normalizedKey
+        let wasBookmarked = bookmarkedRecommendationKeys.contains(key)
+        if wasBookmarked {
+            bookmarkedRecommendationKeys.remove(key)
+        } else {
+            bookmarkedRecommendationKeys.insert(key)
+        }
+        titleReactionsVersion += 1
+
+        Task {
+            let queries = Self.buildHDRezkaSearchQueries(for: imdb)
+            let preferAnime = imdb.id.hasPrefix("al-")
+            var matched: MediaItem? = nil
+            for q in queries.prefix(3) {
+                if let results = try? await catalogClient.search(query: q, page: 1), !results.isEmpty {
+                    if let best = Self.pickBestHDRezkaMatch(for: imdb, from: results, preferAnime: preferAnime) {
+                        matched = best
+                        break
+                    }
+                }
+            }
+            if let matched {
+                linkIMDbTitleToRezkaItem(recTitle: imdb.title, imdbItem: imdb, rezkaItem: matched)
+                quickToggleBookmark(for: matched)
+            } else {
+                if wasBookmarked {
+                    bookmarkedRecommendationKeys.insert(key)
+                } else {
+                    bookmarkedRecommendationKeys.remove(key)
+                }
+                titleReactionsVersion += 1
+                statusBanner = "Не удалось найти «\(rec.title)» на HDRezka"
+            }
+        }
+    }
+
     public func addCardItemToBookmarkFolder(_ item: MediaItem, folder: BookmarkFolder) {
         Task {
             do {
@@ -1390,6 +1564,134 @@ public final class AppState: ObservableObject {
 
         Task {
             try? await catalogClient.toggleBookmarkRemote(postId: detail.item.id)
+        }
+    }
+
+    // MARK: - Подборки HDRezka
+
+    public func refreshCollections(force: Bool = true) async {
+        if !force && !collections.isEmpty && Date().timeIntervalSince(lastCollectionsFetchedAt) < 180 {
+            return
+        }
+        guard !isLoadingCollections else { return }
+        isLoadingCollections = true
+        collectionsError = nil
+        defer { isLoadingCollections = false }
+
+        do {
+            let result = try await catalogClient.fetchCollections(page: 1)
+            self.collections = result.items
+            self.hasMoreCollections = result.hasMore
+            self.currentCollectionsPage = 1
+            self.lastCollectionsFetchedAt = Date()
+            PosterImageCache.shared.prefetch(urls: result.items.compactMap(\.coverURL))
+            if result.items.isEmpty {
+                self.collectionsError = "Подборки не найдены на текущем зеркале."
+            }
+        } catch let error as CatalogClientError {
+            if case .antiBotChallenge(let url) = error {
+                self.antiBotChallengeURL = url
+            }
+            self.collectionsError = error.localizedDescription
+        } catch {
+            self.collectionsError = error.localizedDescription
+        }
+    }
+
+    public func loadMoreCollections() async {
+        guard hasMoreCollections, !isLoadingMoreCollections, !isLoadingCollections else { return }
+        isLoadingMoreCollections = true
+        defer { isLoadingMoreCollections = false }
+
+        let nextPage = currentCollectionsPage + 1
+        do {
+            let result = try await catalogClient.fetchCollections(page: nextPage)
+            let existing = Set(collections.map(\.id))
+            let appended = result.items.filter { !existing.contains($0.id) }
+            if !appended.isEmpty {
+                self.collections.append(contentsOf: appended)
+                self.currentCollectionsPage = nextPage
+                PosterImageCache.shared.prefetch(urls: appended.compactMap(\.coverURL))
+            }
+            self.hasMoreCollections = result.hasMore && !appended.isEmpty
+        } catch {
+            self.hasMoreCollections = false
+        }
+    }
+
+    public func openCollection(_ collection: CollectionItem) {
+        selectedCollection = collection
+        selectedCollectionItems = []
+        selectedCollectionSort = .popular
+        currentSelectedCollectionPage = 1
+        hasMoreSelectedCollectionPages = false
+        Task {
+            await loadSelectedCollection(reset: true)
+        }
+    }
+
+    public func closeSelectedCollection() {
+        selectedCollection = nil
+        selectedCollectionItems = []
+        hasMoreSelectedCollectionPages = false
+        currentSelectedCollectionPage = 1
+    }
+
+    public func setSelectedCollectionSort(_ sort: CatalogSort) {
+        guard selectedCollectionSort != sort else { return }
+        selectedCollectionSort = sort
+        Task {
+            await loadSelectedCollection(reset: true)
+        }
+    }
+
+    public func loadSelectedCollection(reset: Bool = true) async {
+        guard let collection = selectedCollection else { return }
+        if reset {
+            guard !isLoadingSelectedCollection else { return }
+            isLoadingSelectedCollection = true
+            defer { isLoadingSelectedCollection = false }
+            currentSelectedCollectionPage = 1
+            do {
+                let result = try await catalogClient.fetchCollectionItems(
+                    collectionURL: collection.url,
+                    page: 1,
+                    sort: selectedCollectionSort
+                )
+                guard selectedCollection?.id == collection.id else { return }
+                self.selectedCollectionItems = result.items
+                self.hasMoreSelectedCollectionPages = result.hasMore
+                PosterImageCache.shared.prefetch(urls: result.items.compactMap(\.posterURL))
+                enrichRatingsInBackground(for: result.items)
+            } catch let error as CatalogClientError {
+                if case .antiBotChallenge(let url) = error {
+                    self.antiBotChallengeURL = url
+                }
+            } catch {}
+        } else {
+            guard hasMoreSelectedCollectionPages, !isLoadingMoreSelectedCollection, !isLoadingSelectedCollection else { return }
+            isLoadingMoreSelectedCollection = true
+            defer { isLoadingMoreSelectedCollection = false }
+            let nextPage = currentSelectedCollectionPage + 1
+            do {
+                let result = try await catalogClient.fetchCollectionItems(
+                    collectionURL: collection.url,
+                    page: nextPage,
+                    sort: selectedCollectionSort
+                )
+                guard selectedCollection?.id == collection.id else { return }
+                let existing = Set(selectedCollectionItems.map(\.id))
+                let appended = result.items.filter { !existing.contains($0.id) }
+                if !appended.isEmpty {
+                    self.selectedCollectionItems.append(contentsOf: appended)
+                    self.currentSelectedCollectionPage = nextPage
+                    PosterImageCache.shared.prefetch(urls: appended.compactMap(\.posterURL))
+                    enrichRatingsInBackground(for: appended)
+                }
+                self.hasMoreSelectedCollectionPages = result.hasMore && !appended.isEmpty
+            } catch {
+                self.hasMoreSelectedCollectionPages = false
+            }
         }
     }
 
@@ -2096,6 +2398,9 @@ public final class AppState: ObservableObject {
         }
         if let ii = entry.imdbItem {
             addTitleKeys(title: ii.title, year: ii.year ?? entry.year, into: &keys)
+            if let orig = ii.originalTitle, !orig.isEmpty {
+                addTitleKeys(title: orig, year: ii.year ?? entry.year, into: &keys)
+            }
             if !ii.id.isEmpty {
                 keys.insert("imdb:\(ii.id.lowercased())")
             }
@@ -2112,6 +2417,9 @@ public final class AppState: ObservableObject {
         }
         if let ii = rec.imdbItem {
             addTitleKeys(title: ii.title, year: ii.year ?? rec.year, into: &keys)
+            if let orig = ii.originalTitle, !orig.isEmpty {
+                addTitleKeys(title: orig, year: ii.year ?? rec.year, into: &keys)
+            }
             if !ii.id.isEmpty {
                 keys.insert("imdb:\(ii.id.lowercased())")
             }
@@ -2180,67 +2488,55 @@ public final class AppState: ObservableObject {
         }
     }
 
-    /// Тихо связывает сохранённые в «Оценках» карточки из IMDb/AniList (`rezkaItem == nil`) с соответствующими тайтлами HDRezka,
-    /// чтобы в разделе «Оценки» один и тот же фильм/аниме никогда не отображался дважды (отдельно по IMDb и отдельно по HDRezka).
-    private var isReconcilingReactions = false
-
+    /// Локальная дедупликация реакций без фонового обхода поиска HDRezka (соблюдаем правила сервиса: никаких пакетных автозапросов).
     public func reconcileUnlinkedReactionsInBackground() {
-        guard isAuthenticated, !isReconcilingReactions else { return }
-        let unlinked = (likedReactionTitles + dislikedReactionTitles).filter { $0.rezkaItem == nil && $0.imdbItem != nil }
-        guard !unlinked.isEmpty else {
-            deduplicateStoredReactions(persistIfChanged: true)
-            return
-        }
-        isReconcilingReactions = true
-        Task { [weak self] in
-            defer {
-                Task { @MainActor [weak self] in
-                    self?.isReconcilingReactions = false
-                }
-            }
-            guard let self else { return }
-            // Ограничиваем до 8 несвязанных записей за проход с вежливой паузой 1.6с (соблюдаем политику HDRezka)
-            for entry in unlinked.prefix(8) {
-                guard let imdb = entry.imdbItem else { continue }
-                let query = imdb.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !query.isEmpty else { continue }
-                if let results = try? await self.catalogClient.search(query: query), !results.isEmpty {
-                    let match = Self.pickBestSearchMatch(for: imdb, from: results) ?? results.first
-                    if let match {
-                        self.linkIMDbTitleToRezkaItem(recTitle: imdb.title, rezkaItem: match)
-                    }
-                }
-                try? await Task.sleep(nanoseconds: 1_600_000_000)
-            }
-            self.deduplicateStoredReactions(persistIfChanged: true)
-        }
+        deduplicateStoredReactions(persistIfChanged: true)
     }
 
-    private static func pickBestSearchMatch(for rec: IMDbRecommendation, from results: [MediaItem]) -> MediaItem? {
-        let targetNorm = RecommendationEngine.normalizeTitle(rec.title)
-        let targetYear = rec.year
-        return results.max { lhs, rhs in
-            func score(_ item: MediaItem) -> Int {
-                var s = 0
-                let titles = [item.title, item.originalTitle ?? ""].map { RecommendationEngine.normalizeTitle($0) }
-                if titles.contains(targetNorm) { s += 100 }
-                else if titles.contains(where: { !$0.isEmpty && ($0.contains(targetNorm) || targetNorm.contains($0)) }) { s += 45 }
-                if let ty = targetYear, let iy = item.year {
-                    if ty == iy { s += 40 }
-                    else if abs(ty - iy) == 1 { s += 15 }
+    /// Бережная одиночная связка ровно той IMDb/AniList-карточки, по которой пользователь только что нажал 👍/👎:
+    /// максимум 2 поисковых запроса с вежливой паузой, без циклов и пакетного обхода.
+    private func reconcileSingleIMDbReaction(_ imdb: IMDbRecommendation?) {
+        guard isAuthenticated, let imdb else { return }
+        let queries = Self.buildHDRezkaSearchQueries(for: imdb)
+        guard !queries.isEmpty else { return }
+        let preferAnime = imdb.id.hasPrefix("al-")
+
+        Task { [weak self] in
+            guard let self else { return }
+            var matchedItem: MediaItem? = nil
+            for (idx, q) in queries.prefix(2).enumerated() {
+                if idx > 0 {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
                 }
-                return s
+                if let results = try? await self.catalogClient.search(query: q, page: 1), !results.isEmpty {
+                    if let best = Self.pickBestHDRezkaMatch(for: imdb, from: results, preferAnime: preferAnime) {
+                        matchedItem = best
+                        break
+                    }
+                }
             }
-            return score(lhs) < score(rhs)
+            if let matchedItem {
+                self.linkIMDbTitleToRezkaItem(recTitle: imdb.title, imdbItem: imdb, rezkaItem: matchedItem)
+            }
         }
     }
 
     /// Связывает сохранённую реакцию рекомендации (IMDb/AniList) с найденным тайтлом HDRezka,
-    /// чтобы при открытии тайтла кнопка 👍/👎 сразу отражала её и не создавался дубликат.
-    private func linkIMDbTitleToRezkaItem(recTitle: String, rezkaItem: MediaItem) {
-        let recNorm = RecommendationEngine.normalizeTitle(recTitle)
-        guard !recNorm.isEmpty else { return }
-        let mergedKeys = allReactionKeys(for: rezkaItem).union([recNorm])
+    /// обновляет ключи/сиды рекомендаций и отправляет оценку (10/10 или 1/10) на сайт HDRezka.
+    private func linkIMDbTitleToRezkaItem(
+        recTitle: String,
+        imdbItem: IMDbRecommendation? = nil,
+        rezkaItem: MediaItem
+    ) {
+        var mergedKeys = allReactionKeys(for: rezkaItem)
+        addTitleKeys(title: recTitle, year: imdbItem?.year ?? rezkaItem.year, into: &mergedKeys)
+        if let orig = imdbItem?.originalTitle, !orig.isEmpty {
+            addTitleKeys(title: orig, year: imdbItem?.year ?? rezkaItem.year, into: &mergedKeys)
+        }
+        if let imdbId = imdbItem?.id, !imdbId.isEmpty {
+            mergedKeys.insert("imdb:\(imdbId.lowercased())")
+        }
+        guard !mergedKeys.isEmpty else { return }
         var changed = false
 
         if !likedRecommendationKeys.isDisjoint(with: mergedKeys) {
@@ -2256,11 +2552,18 @@ public final class AppState: ObservableObject {
                         posterURL: rezkaItem.posterURL ?? old.posterURL,
                         genres: rezkaItem.genres.isEmpty ? old.genres : rezkaItem.genres,
                         rezkaItem: rezkaItem,
-                        imdbItem: old.imdbItem,
+                        imdbItem: old.imdbItem ?? imdbItem,
                         updatedAt: old.updatedAt
                     )
                 }
             }
+            if !likedRecommendationSeeds.contains(where: { $0.id == rezkaItem.id }) {
+                likedRecommendationSeeds.insert(rezkaItem, at: 0)
+                if likedRecommendationSeeds.count > 40 {
+                    likedRecommendationSeeds = Array(likedRecommendationSeeds.prefix(40))
+                }
+            }
+            syncSiteRatingForReaction(postId: rezkaItem.id, score: 10)
             changed = true
         }
         if !dismissedRecommendationKeys.isDisjoint(with: mergedKeys) {
@@ -2276,11 +2579,18 @@ public final class AppState: ObservableObject {
                         posterURL: rezkaItem.posterURL ?? old.posterURL,
                         genres: rezkaItem.genres.isEmpty ? old.genres : rezkaItem.genres,
                         rezkaItem: rezkaItem,
-                        imdbItem: old.imdbItem,
+                        imdbItem: old.imdbItem ?? imdbItem,
                         updatedAt: old.updatedAt
                     )
                 }
             }
+            for g in rezkaItem.genres {
+                let key = g.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+                if !key.isEmpty {
+                    dislikedGenreCounts[key, default: 0] += 1
+                }
+            }
+            syncSiteRatingForReaction(postId: rezkaItem.id, score: 1)
             changed = true
         }
         if changed {
@@ -2320,8 +2630,12 @@ public final class AppState: ObservableObject {
                     cached.siteRating = updated
                     self.detailCache[postId] = cached
                 }
+            } catch CatalogClientError.siteMessage {
+                // Если пользователь уже голосовал ранее с браузера — оставляем отметку, чтобы не повторять запрос.
             } catch {
-                // Если пользователь уже голосовал ранее с браузера — не повторяем запрос.
+                // При временной сетевой ошибке снимаем локальную отметку, чтобы можно было повторить синхронизацию.
+                self.userVotedScoresByTitleId.removeValue(forKey: postId)
+                self.persistRecommendationReactions()
             }
         }
     }
@@ -2429,6 +2743,7 @@ public final class AppState: ObservableObject {
             likedReactionTitles.insert(entry, at: 0)
             dismissedRecommendationKeys.subtract(keys)
             dislikedReactionTitles.removeAll { storedEntry($0, matches: keys) }
+            reconcileSingleIMDbReaction(entry.imdbItem)
         }
         persistRecommendationReactions()
         titleReactionsVersion += 1
@@ -2450,6 +2765,7 @@ public final class AppState: ObservableObject {
             dislikedReactionTitles.insert(entry, at: 0)
             likedRecommendationKeys.subtract(keys)
             likedReactionTitles.removeAll { storedEntry($0, matches: keys) }
+            reconcileSingleIMDbReaction(entry.imdbItem)
         }
         persistRecommendationReactions()
         titleReactionsVersion += 1
@@ -2490,7 +2806,7 @@ public final class AppState: ObservableObject {
             likedRecommendationSeeds.removeAll { $0.id == ri.id }
         } else {
             dislikedReactionTitles.insert(StoredReactionTitle.from(recommendation: rec), at: 0)
-            reconcileUnlinkedReactionsInBackground()
+            reconcileSingleIMDbReaction(rec.imdbItem)
         }
         if let genres = rec.rezkaItem?.genres, !genres.isEmpty {
             for g in genres {
@@ -2535,7 +2851,7 @@ public final class AppState: ObservableObject {
             syncSiteRatingForReaction(postId: ri.id, score: 10)
         } else {
             likedReactionTitles.insert(StoredReactionTitle.from(recommendation: rec), at: 0)
-            reconcileUnlinkedReactionsInBackground()
+            reconcileSingleIMDbReaction(rec.imdbItem)
         }
         dismissedRecommendationKeys.subtract(mergedKeys)
         dislikedReactionTitles.removeAll { storedEntry($0, matches: mergedKeys) }
@@ -2561,19 +2877,17 @@ public final class AppState: ObservableObject {
 
     /// Мгновенно убирает оценённую карточку и докладывает замену из резерва, чтобы рекомендаций всегда оставалось 20.
     private func replacePersonalizedRecommendation(removing rec: RankedRecommendation) {
-        withAnimation(.easeOut(duration: 0.2)) {
-            personalizedRecommendations.removeAll { $0.id == rec.id }
-            let existingNorms = Set(personalizedRecommendations.map(\.normalizedKey))
-            let existingIds = Set(personalizedRecommendations.map(\.id))
+        personalizedRecommendations.removeAll { $0.id == rec.id }
+        let existingNorms = Set(personalizedRecommendations.map(\.normalizedKey))
+        let existingIds = Set(personalizedRecommendations.map(\.id))
 
-            while personalizedRecommendations.count < 20 && !personalizedRecommendationsReserve.isEmpty {
-                let next = personalizedRecommendationsReserve.removeFirst()
-                if dismissedRecommendationKeys.contains(next.normalizedKey) { continue }
-                if let rId = next.rezkaItem?.id, dismissedRecommendationKeys.contains("id:\(rId)") { continue }
-                if existingNorms.contains(next.normalizedKey) || existingIds.contains(next.id) { continue }
-                personalizedRecommendations.append(next)
-                recentlyShownRecommendationKeys.append(next.normalizedKey)
-            }
+        while personalizedRecommendations.count < 20 && !personalizedRecommendationsReserve.isEmpty {
+            let next = personalizedRecommendationsReserve.removeFirst()
+            if dismissedRecommendationKeys.contains(next.normalizedKey) { continue }
+            if let rId = next.rezkaItem?.id, dismissedRecommendationKeys.contains("id:\(rId)") { continue }
+            if existingNorms.contains(next.normalizedKey) || existingIds.contains(next.id) { continue }
+            personalizedRecommendations.append(next)
+            recentlyShownRecommendationKeys.append(next.normalizedKey)
         }
     }
 
@@ -2611,7 +2925,7 @@ public final class AppState: ObservableObject {
             }
 
             if let best = matchedItem {
-                linkIMDbTitleToRezkaItem(recTitle: rec.title, rezkaItem: best)
+                linkIMDbTitleToRezkaItem(recTitle: rec.title, imdbItem: rec, rezkaItem: best)
                 openInTab(best, activate: activate)
             } else {
                 // Если уверенного совпадения нет — открываем поиск в каталоге с очищенным названием,
@@ -3231,7 +3545,9 @@ public final class AppState: ObservableObject {
         durationSeconds: Double,
         force: Bool
     ) async {
-        guard isAuthenticated, !offlineTabIDs.contains(tab.id) else { return }
+        // Синхронизируем прогресс и с онлайн, и с офлайн-вкладок:
+        // при наличии сети прогресс сразу уходит на HDRezka и в «Историю», а без сети безопасно остаётся в pendingSync.
+        guard isAuthenticated else { return }
         let syncKey = "\(tab.selectedDubbingId ?? "0")|\(tab.season)|\(tab.episode)"
         let now = Date()
         if let prev = lastServerProgressSyncByTitle[tab.titleId] {
@@ -3448,21 +3764,46 @@ public final class AppState: ObservableObject {
 
     public func openOfflineTitle(_ record: OfflineTitleRecord, activate: Bool = true) {
         let offlineDetail = record.toOfflineMediaDetail()
-        let firstEp = record.episodes.first(where: \.fileExistsOnDisk)
+        let existingTab = tabManager.tabs.first(where: { $0.titleId == record.id })
+        let validEpisodes = record.episodes.filter(\.fileExistsOnDisk)
+        let firstEp = validEpisodes.first
+
+        // Сохраняем текущую серию, если вкладка уже открыта и эта серия скачана;
+        // иначе сначала проверяем серверную историю (если смотрели онлайн), а потом фолбэчим на первую скачанную.
+        let chosenEp: DownloadedEpisodeRecord? = {
+            if let existingTab,
+               let exact = record.findDownloadedEpisode(
+                season: existingTab.season,
+                episode: existingTab.episode,
+                dubbingId: existingTab.selectedDubbingId
+               ) {
+                return exact
+            }
+            if let srv = serverWatchHistory.first(where: { $0.item.id == record.id }),
+               let s = srv.season, let e = srv.episode,
+               let matched = record.findDownloadedEpisode(season: s, episode: e, dubbingId: nil) {
+                return matched
+            }
+            return firstEp
+        }()
+
         let session = tabManager.open(
             item: offlineDetail.item,
-            preferredQuality: firstEp?.quality ?? config.player.preferredQuality,
+            preferredQuality: chosenEp?.quality ?? config.player.preferredQuality,
             activate: false
         )
         offlineTabIDs.insert(session.id)
-        if let firstEp {
+        if let chosenEp {
+            let preserveTimestamp = (existingTab?.season == chosenEp.season && existingTab?.episode == chosenEp.episode)
+                ? session.playbackTimestamp
+                : 0
             tabManager.updatePlaybackState(
                 tabID: session.id,
-                timestamp: session.playbackTimestamp,
-                dubbingId: firstEp.dubbingId,
-                dubbingName: firstEp.dubbingName,
-                season: firstEp.season,
-                episode: firstEp.episode,
+                timestamp: preserveTimestamp,
+                dubbingId: chosenEp.dubbingId,
+                dubbingName: chosenEp.dubbingName,
+                season: chosenEp.season,
+                episode: chosenEp.episode,
                 persistToDisk: false
             )
         }
@@ -3603,6 +3944,43 @@ public final class AppState: ObservableObject {
                 loadedPlayerTabID = nil
                 loadedPlayerContextKey = nil
                 player.stopForIdle(preserveTime: normalized.playbackTimestamp, preserveDuration: normalized.duration)
+                // Синхронизация онлайн ↔ офлайн: подтягиваем последнюю просмотренную серию и таймкод из единого progressStore
+                let tabID = session.id
+                let titleID = session.titleId
+                detailLoadTask = Task { [weak self] in
+                    guard let self else { return }
+                    guard let local = await self.progressStore.latestRecord(forTitleId: titleID),
+                          let matched = offlineRec.findDownloadedEpisode(
+                            season: local.season,
+                            episode: local.episode,
+                            dubbingId: local.dubbingId
+                          ) else {
+                        return
+                    }
+                    guard !Task.isCancelled, self.tabManager.activeTabID == tabID else { return }
+                    let resumePos = local.resumePosition(rollbackSeconds: self.config.player.resumeRollbackSeconds)
+                    let currentTab = self.tabManager.tabs.first(where: { $0.id == tabID })
+                    let isAheadOrNew = (currentTab == nil)
+                        || (matched.season > currentTab!.season)
+                        || (matched.season == currentTab!.season && matched.episode > currentTab!.episode)
+                        || (matched.season == currentTab!.season && matched.episode == currentTab!.episode && currentTab!.playbackTimestamp < 1 && resumePos > 1)
+                    if isAheadOrNew {
+                        self.tabManager.updatePlaybackState(
+                            tabID: tabID,
+                            timestamp: resumePos,
+                            duration: local.durationSeconds,
+                            dubbingId: matched.dubbingId,
+                            dubbingName: matched.dubbingName,
+                            season: matched.season,
+                            episode: matched.episode,
+                            persistToDisk: false
+                        )
+                        self.activeDetail = offlineRec.toOfflineMediaDetail(preferredDubbingId: matched.dubbingId)
+                        if self.player.currentStreamURL == nil {
+                            self.player.stopForIdle(preserveTime: resumePos, preserveDuration: local.durationSeconds)
+                        }
+                    }
+                }
             }
             return
         }
@@ -3846,9 +4224,9 @@ public final class AppState: ObservableObject {
                     startTime: exactTimestamp,
                     subtitles: bundle.subtitles,
                     autoPlay: wasPlaying,
-                    userAgent: ua,
-                    referer: pageReferer,
-                    cookieHeader: cookie
+                    userAgent: url.isFileURL ? nil : ua,
+                    referer: url.isFileURL ? nil : pageReferer,
+                    cookieHeader: url.isFileURL ? nil : cookie
                 )
             }
         }
@@ -4187,7 +4565,7 @@ public final class AppState: ObservableObject {
         }
     }
 
-    private func triggerNextEpisodeCountdownIfAvailable() {
+    private func triggerNextEpisodeCountdownIfAvailable(seconds: Int = 5, fromEOF: Bool = false) {
         guard config.player.autoPlayNextEpisode,
               let detail = activeDetail,
               let session = tabManager.activeTab,
@@ -4196,13 +4574,26 @@ public final class AppState: ObservableObject {
             return
         }
 
+        let epKey = "\(session.titleId)|s\(session.season)e\(session.episode)"
+        if dismissedNextEpisodeKey == epKey {
+            return
+        }
+        if nextEpisodeCandidate != nil && !fromEOF {
+            return
+        }
+        // Если отсчёт уже идёт для этой же серии и пришёл EOF — не перезапускаем его заново
+        if fromEOF && nextEpisodeCandidate == next && nextEpisodeTask != nil {
+            return
+        }
+
         markEpisodeWatched(titleId: session.titleId, season: session.season, episode: session.episode, watched: true)
-        cancelNextEpisodeCountdown()
+        cancelNextEpisodeCountdown(rememberDismissed: false)
         nextEpisodeCandidate = next
-        nextEpisodeCountdown = 7
+        let startSeconds = max(3, seconds)
+        nextEpisodeCountdown = startSeconds
 
         nextEpisodeTask = Task { [weak self] in
-            for remaining in stride(from: 7, through: 1, by: -1) {
+            for remaining in stride(from: startSeconds, through: 1, by: -1) {
                 if Task.isCancelled { return }
                 self?.nextEpisodeCountdown = remaining
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -4210,6 +4601,7 @@ public final class AppState: ObservableObject {
             if !Task.isCancelled {
                 self?.nextEpisodeCountdown = nil
                 self?.nextEpisodeCandidate = nil
+                self?.nextEpisodeTask = nil
                 self?.selectEpisode(season: next.season, episode: next.episode)
             }
         }
@@ -4217,11 +4609,14 @@ public final class AppState: ObservableObject {
 
     public func playNextEpisodeNow() {
         guard let next = nextEpisodeCandidate else { return }
-        cancelNextEpisodeCountdown()
+        cancelNextEpisodeCountdown(rememberDismissed: false)
         selectEpisode(season: next.season, episode: next.episode)
     }
 
-    public func cancelNextEpisodeCountdown() {
+    public func cancelNextEpisodeCountdown(rememberDismissed: Bool = true) {
+        if rememberDismissed, let session = tabManager.activeTab {
+            dismissedNextEpisodeKey = "\(session.titleId)|s\(session.season)e\(session.episode)"
+        }
         nextEpisodeTask?.cancel()
         nextEpisodeTask = nil
         nextEpisodeCountdown = nil
@@ -4251,27 +4646,61 @@ public final class AppState: ObservableObject {
         return updated
     }
 
+    /// Объединяет локальный скачанный файл с онлайн-источниками серии:
+    /// скачанное качество всегда отдаётся с диска (0 мс / 0 трафика), а все остальные качества остаются доступными для выбора онлайн.
+    private func mergeLocalEpisode(_ localEp: DownloadedEpisodeRecord, into onlineBundle: StreamBundle?) -> StreamBundle {
+        let localSource = StreamSource(quality: localEp.quality, hlsURL: nil, mp4URL: localEp.localFileURL)
+        let localSubs = localEp.subtitleLocalPaths.map { $0.toSubtitleTrack() }
+        guard let onlineBundle else {
+            return StreamBundle(sources: [localSource], subtitles: localSubs)
+        }
+        var mergedSources = onlineBundle.sources.filter { $0.quality != localEp.quality }
+        mergedSources.append(localSource)
+        mergedSources.sort { $0.quality.rank > $1.quality.rank }
+        let mergedSubs = localSubs.isEmpty ? onlineBundle.subtitles : localSubs
+        return StreamBundle(sources: mergedSources, subtitles: mergedSubs)
+    }
+
     private func loadStreamForSession(_ session: TabSession, detail: MediaDetail, autoPlay: Bool = false) {
         let defaultDubId = detail.activeDubbingId ?? detail.dubbings.first?.id
         let translatorId = session.selectedDubbingId ?? defaultDubId ?? "111"
         let targetS = detail.isSeriesPlayer ? session.season : 1
         let targetE = detail.isSeriesPlayer ? session.episode : 1
+        let isOfflineTab = offlineTabIDs.contains(session.id)
+        let cacheKey = "\(detail.item.id)|\(translatorId)|\(session.season)|\(session.episode)"
+        let activeDubTrack = detail.dubbings.first(where: { $0.id == translatorId })
+        let initialMatchesRequested: Bool = {
+            guard detail.initialStream != nil else { return false }
+            guard session.selectedDubbingId == nil || session.selectedDubbingId == defaultDubId else { return false }
+            if detail.isSeriesPlayer || !detail.seasons.isEmpty {
+                return detail.initialStreamSeason == session.season && detail.initialStreamEpisode == session.episode
+            }
+            return true
+        }()
 
-        // Приоритет локального файла: если серия/фильм уже скачаны для выбранной озвучки,
-        // воспроизводим локальный `.mp4` мгновенно даже в онлайн-режиме (0 трафика и 0 мс задержки)!
+        // Приоритет локального файла: если серия/фильм уже скачаны для выбранной озвучки и пользователь
+        // выбрал «Авто» или именно скачанное качество (либо вкладка строго офлайн), воспроизводим локальный `.mp4` мгновенно.
+        // На онлайн-странице при этом сохраняем/подгружаем в фоне остальные доступные онлайн-качества в меню плеера!
         if let offlineRec = downloadManager.offlineRecord(for: detail.item.id),
            let localEp = offlineRec.episodes.first(where: {
                $0.season == targetS && $0.episode == targetE && $0.dubbingId == translatorId && $0.fileExistsOnDisk
-           }) ?? (offlineTabIDs.contains(session.id)
+           }) ?? (isOfflineTab
                 ? offlineRec.findDownloadedEpisode(season: targetS, episode: targetE, dubbingId: session.selectedDubbingId)
-                : nil) {
+                : nil),
+           (isOfflineTab || session.selectedQuality == .auto || session.selectedQuality == localEp.quality) {
             streamLoadTask?.cancel()
             let subs = localEp.subtitleLocalPaths.map { $0.toSubtitleTrack() }
-            let localBundle = StreamBundle(
-                sources: [StreamSource(quality: localEp.quality, hlsURL: nil, mp4URL: localEp.localFileURL)],
-                subtitles: subs
-            )
-            self.activeStreamBundle = localBundle
+            let cachedOnlineBundle: StreamBundle? = {
+                guard !isOfflineTab else { return nil }
+                if let entry = streamBundleCache[cacheKey], Date().timeIntervalSince(entry.cachedAt) < 1800 {
+                    return entry.bundle
+                }
+                if initialMatchesRequested {
+                    return detail.initialStream
+                }
+                return nil
+            }()
+            self.activeStreamBundle = mergeLocalEpisode(localEp, into: cachedOnlineBundle)
             player.log("Локальное воспроизведение скачанного файла: \(localEp.localFileURL.lastPathComponent)")
             player.loadStream(
                 url: localEp.localFileURL,
@@ -4282,11 +4711,38 @@ public final class AppState: ObservableObject {
                 referer: nil,
                 cookieHeader: nil
             )
+
+            // В онлайн-режиме тихо подтягиваем список остальных доступных качеств с сервера, не прерывая локальное воспроизведение
+            if !isOfflineTab && cachedOnlineBundle == nil {
+                let tabID = session.id
+                let titleID = detail.item.id
+                let isSeries = detail.isSeriesPlayer
+                let favs = detail.favsToken
+                let pageURL = detail.item.pageURL
+                streamLoadTask = Task { [weak self] in
+                    guard let self else { return }
+                    guard let onlineBundle = try? await self.catalogClient.fetchStream(
+                        titleId: titleID,
+                        translatorId: translatorId,
+                        dubbing: activeDubTrack,
+                        isSeries: isSeries,
+                        season: targetS,
+                        episode: targetE,
+                        favs: favs,
+                        refererPageURL: pageURL
+                    ) else {
+                        return
+                    }
+                    guard !Task.isCancelled, self.tabManager.activeTabID == tabID else { return }
+                    self.streamBundleCache[cacheKey] = (onlineBundle, Date())
+                    self.activeStreamBundle = self.mergeLocalEpisode(localEp, into: onlineBundle)
+                }
+            }
             return
         }
 
         // Если вкладка открыта строго в офлайн-режиме, а файла нет — не лезем в сеть
-        if offlineTabIDs.contains(session.id) {
+        if isOfflineTab {
             streamLoadTask?.cancel()
             isStartingPlayback = false
             streamDiagnosis = StreamFailureDiagnosis(
@@ -4298,18 +4754,6 @@ public final class AppState: ObservableObject {
             )
             return
         }
-
-        let activeDubTrack = detail.dubbings.first(where: { $0.id == translatorId })
-        let cacheKey = "\(detail.item.id)|\(translatorId)|\(session.season)|\(session.episode)"
-        let initialMatchesRequested: Bool = {
-            guard detail.initialStream != nil else { return false }
-            guard session.selectedDubbingId == nil || session.selectedDubbingId == defaultDubId else { return false }
-            if detail.isSeriesPlayer || !detail.seasons.isEmpty {
-                // Для сериалов используем встроенный HTML-поток ТОЛЬКО если он точно соответствует запрошенным (season, episode)
-                return detail.initialStreamSeason == session.season && detail.initialStreamEpisode == session.episode
-            }
-            return true
-        }()
 
         streamLoadTask?.cancel()
 

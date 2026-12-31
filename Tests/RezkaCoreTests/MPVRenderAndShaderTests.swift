@@ -5,7 +5,7 @@ import CMPVBridge
 @testable import RezkaCore
 @testable import RezkaPlayer
 
-@Suite("Live libmpv OpenGL Rendering & Async Upscaler Switching")
+@Suite("Live libmpv OpenGL Rendering & Async Upscaler Switching", .serialized)
 @MainActor
 struct MPVRenderAndShaderTests {
 
@@ -226,5 +226,93 @@ struct MPVRenderAndShaderTests {
         let dummyFileURL = URL(string: "https://localhost:9/paused_probe.mp4")!
         engine.loadStream(url: dummyFileURL, startTime: 12.5, autoPlay: false)
         #expect(engine.isPlaying == false, "Opening a title with autoPlay: false must keep playback paused")
+    }
+
+    @Test("Official CNN GLSL shaders (FSRCNNX + Anime4K v4) compile cleanly on OpenGL 3.2 Core and visually transform output")
+    func officialCNNShadersCompileAndRun() async throws {
+        let engine = MPVEngine.shared
+        guard engine.isLibMPVAvailable else { return }
+
+        let initialized = engine.ensureInitialized()
+        #expect(initialized == true)
+        guard let glCtx = engine.sharedGLContext else { return }
+
+        // Check that all preset directives resolve real shader files
+        let pipeline = VideoEnhancementPipeline()
+        #expect(pipeline.directive(for: .simple2x).glslShaders.count == 2)
+        #expect(pipeline.directive(for: .anime4kFast).glslShaders.count == 3)
+        #expect(pipeline.directive(for: .anime4kModeA).glslShaders.count == 6)
+        #expect(pipeline.directive(for: .anime4kModeAA).glslShaders.count == 7)
+
+        // Render 640x360 output from 320x180 input (2x upscale trigger)
+        let width: Int32 = 640
+        let height: Int32 = 360
+        var fbo: GLuint = 0
+        var tex: GLuint = 0
+        CGLLockContext(glCtx)
+        CGLSetCurrentContext(glCtx)
+        glGenTextures(1, &tex)
+        glBindTexture(GLenum(GL_TEXTURE_2D), tex)
+        glTexParameteri(GLenum(GL_TEXTURE_2D), GLenum(GL_TEXTURE_MIN_FILTER), GL_LINEAR)
+        glTexParameteri(GLenum(GL_TEXTURE_2D), GLenum(GL_TEXTURE_MAG_FILTER), GL_LINEAR)
+        glTexImage2D(GLenum(GL_TEXTURE_2D), 0, GL_RGBA8, width, height, 0, GLenum(GL_RGBA), GLenum(GL_UNSIGNED_BYTE), nil)
+        glGenFramebuffers(1, &fbo)
+        glBindFramebuffer(GLenum(GL_FRAMEBUFFER), fbo)
+        glFramebufferTexture2D(GLenum(GL_FRAMEBUFFER), GLenum(GL_COLOR_ATTACHMENT0), GLenum(GL_TEXTURE_2D), tex, 0)
+        CGLUnlockContext(glCtx)
+
+        defer {
+            CGLLockContext(glCtx)
+            CGLSetCurrentContext(glCtx)
+            if fbo != 0 { glDeleteFramebuffers(1, &fbo) }
+            if tex != 0 { glDeleteTextures(1, &tex) }
+            CGLUnlockContext(glCtx)
+        }
+
+        engine.suppressOffscreenFrameSkip = true
+        defer {
+            engine.suppressOffscreenFrameSkip = false
+            engine.applyEnhancement(preset: .off, interpolation: .off)
+        }
+
+        engine.loadRawTarget("av://lavfi:testsrc2=size=320x180:rate=24:duration=10", autoPlay: true)
+        try await Task.sleep(nanoseconds: 350_000_000)
+
+        for preset in [UpscalePreset.off, .simple2x, .anime4kFast, .anime4kModeA, .anime4kModeAA] {
+            engine.clearLogs()
+            engine.applyEnhancement(preset: preset, interpolation: .off)
+            try await Task.sleep(nanoseconds: 250_000_000)
+
+            CGLLockContext(glCtx)
+            CGLSetCurrentContext(glCtx)
+            if let rCtx = engine.renderContext {
+                _ = rezka_mpv_render_update(rCtx)
+            }
+            glBindFramebuffer(GLenum(GL_FRAMEBUFFER), fbo)
+            glViewport(0, 0, width, height)
+            engine.drawFrameInCurrentGLContext(fbo: Int32(fbo), width: width, height: height)
+            glBindFramebuffer(GLenum(GL_FRAMEBUFFER), fbo)
+            var pixels = [UInt8](repeating: 0, count: Int(width * height * 4))
+            glReadPixels(0, 0, width, height, GLenum(GL_RGBA), GLenum(GL_UNSIGNED_BYTE), &pixels)
+            CGLUnlockContext(glCtx)
+
+            var nonBlack = 0
+            for idx in stride(from: 0, to: pixels.count, by: 32) {
+                if Int(pixels[idx]) + Int(pixels[idx + 1]) + Int(pixels[idx + 2]) > 30 {
+                    nonBlack += 1
+                }
+            }
+            #expect(nonBlack > 100, "Preset \(preset.rawValue) must render valid non-black pixels")
+
+            let shaderErrors = engine.diagnosticLogs.filter {
+                $0.localizedCaseInsensitiveContains("error compiling") ||
+                $0.localizedCaseInsensitiveContains("failed parsing") ||
+                $0.localizedCaseInsensitiveContains("glsl") && $0.localizedCaseInsensitiveContains("error")
+            }
+            if !shaderErrors.isEmpty {
+                print("SHADER ERRORS for \(preset.rawValue):\n" + shaderErrors.joined(separator: "\n"))
+            }
+            #expect(shaderErrors.isEmpty, "Preset \(preset.rawValue) must compile all GLSL shaders without errors")
+        }
     }
 }

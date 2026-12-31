@@ -467,4 +467,33 @@ struct HDRezkaParserTests {
         #expect(recs[0].rating == 8.3)
         #expect(recs[0].posterURL?.absoluteString == "https://m.media-amazon.com/images/M/sample._V1_QL75_UX360_.jpg")
     }
+
+    @Test("Parses HDRezka /collections/ cards with cover, title, URL and count")
+    func parsesCollectionsList() {
+        let baseURL = URL(string: "https://rezka.fi")!
+        let html = """
+        <div class="b-content__collections_list clearfix">
+          <div class="b-content__collections_item" data-url="https://rezka.fi/collections/1452-anime-2027/">
+            <img class="cover" src="https://static.hdrezka.ac/i/2027/anime.jpg" alt="Аниме 2027 года" />
+            <div class="title_layer"><a class="title" href="https://rezka.fi/collections/1452-anime-2027/">Аниме 2027 года</a></div>
+            <div class="num">1</div>
+          </div>
+          <div class="b-content__collections_item" data-url="/collections/980-films-agatha-christie/">
+            <img class="cover" data-src="/i/agatha.jpg" alt="Экранизации произведений Агаты Кристи" />
+            <div class="title_layer"><a class="title" href="/collections/980-films-agatha-christie/">Экранизации произведений Агаты Кристи</a></div>
+            <div class="num">47</div>
+          </div>
+        </div>
+        """
+        let collections = HDRezkaHTMLParser.parseCollections(from: html, baseURL: baseURL)
+        #expect(collections.count == 2)
+        #expect(collections[0].title == "Аниме 2027 года")
+        #expect(collections[0].count == 1)
+        #expect(collections[0].url.absoluteString == "https://rezka.fi/collections/1452-anime-2027/")
+        #expect(collections[0].coverURL?.absoluteString == "https://static.hdrezka.ac/i/2027/anime.jpg")
+        #expect(collections[1].title == "Экранизации произведений Агаты Кристи")
+        #expect(collections[1].count == 47)
+        #expect(collections[1].url.absoluteString == "https://rezka.fi/collections/980-films-agatha-christie/")
+        #expect(collections[1].coverURL?.absoluteString == "https://rezka.fi/i/agatha.jpg")
+    }
 }

@@ -124,17 +124,20 @@ public struct LiquidGlassSurface: ViewModifier {
     public var material: NSVisualEffectView.Material
     public var tintOpacity: Double
     public var forceDarkCinema: Bool
+    public var clipContent: Bool
 
     public init(
         cornerRadius: CGFloat = 14,
         material: NSVisualEffectView.Material = .hudWindow,
         tintOpacity: Double = 0.05,
-        forceDarkCinema: Bool = false
+        forceDarkCinema: Bool = false,
+        clipContent: Bool = true
     ) {
         self.cornerRadius = cornerRadius
         self.material = material
         self.tintOpacity = tintOpacity
         self.forceDarkCinema = forceDarkCinema
+        self.clipContent = clipContent
     }
 
     public func body(content: Content) -> some View {
@@ -165,8 +168,9 @@ public struct LiquidGlassSurface: ViewModifier {
                         Color.white.opacity(0.92)
                     }
                 }
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             )
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .modifier(OptionalRoundedClip(cornerRadius: cornerRadius, enabled: clipContent))
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(
@@ -257,14 +261,30 @@ public extension View {
         cornerRadius: CGFloat = 14,
         material: NSVisualEffectView.Material = .hudWindow,
         tintOpacity: Double = 0.05,
-        forceDarkCinema: Bool = false
+        forceDarkCinema: Bool = false,
+        clipContent: Bool = true
     ) -> some View {
         modifier(LiquidGlassSurface(
             cornerRadius: cornerRadius,
             material: material,
             tintOpacity: tintOpacity,
-            forceDarkCinema: forceDarkCinema
+            forceDarkCinema: forceDarkCinema,
+            clipContent: clipContent
         ))
+    }
+}
+
+private struct OptionalRoundedClip: ViewModifier {
+    let cornerRadius: CGFloat
+    let enabled: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        } else {
+            content
+        }
     }
 }
 

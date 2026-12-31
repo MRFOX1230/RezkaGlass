@@ -16,8 +16,10 @@ struct MediaCardView: View, Equatable {
     var onRemoveFromCurrentFolder: (() -> Void)? = nil
     var isLiked: Bool = false
     var isDisliked: Bool = false
+    var isBookmarked: Bool = false
     var onToggleLike: (() -> Void)? = nil
     var onToggleDislike: (() -> Void)? = nil
+    var onQuickBookmark: (() -> Void)? = nil
     var fixedPosterHeight: CGFloat? = nil
     var enableContextMenu: Bool = false
 
@@ -29,6 +31,7 @@ struct MediaCardView: View, Equatable {
             && lhs.ratings == rhs.ratings
             && lhs.isLiked == rhs.isLiked
             && lhs.isDisliked == rhs.isDisliked
+            && lhs.isBookmarked == rhs.isBookmarked
             && lhs.bookmarkFolders.count == rhs.bookmarkFolders.count
             && lhs.currentBookmarkFolder?.id == rhs.currentBookmarkFolder?.id
             && lhs.fixedPosterHeight == rhs.fixedPosterHeight
@@ -116,7 +119,23 @@ struct MediaCardView: View, Equatable {
             }
 
             VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .top, spacing: 4) {
+                HStack(alignment: .top, spacing: 6) {
+                    if let onQuickBookmark {
+                        Image(systemName: isBookmarked ? "bookmark.fill" : "bookmark")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(isBookmarked ? .yellow : .white.opacity(0.92))
+                            .frame(width: 24, height: 24)
+                            .background(Color.black.opacity(0.78), in: Circle())
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(
+                                        isBookmarked ? Color.yellow.opacity(0.80) : Color.white.opacity(0.18),
+                                        lineWidth: 0.9
+                                    )
+                            )
+                            .contentShape(Circle())
+                            .onTapGesture(perform: onQuickBookmark)
+                    }
                     RatingBadgesView(ratings: ratings ?? item.embeddedRatings, compact: true, isDark: palette.isDark)
                     Spacer(minLength: 4)
                     if onToggleLike != nil || onToggleDislike != nil {

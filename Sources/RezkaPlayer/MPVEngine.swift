@@ -153,7 +153,10 @@ public final class MPVEngine: ObservableObject {
         case videoWidth = 13
         case videoHeight = 14
         case videoBitrate = 15
+        case eofReached = 16
     }
+
+    private var didReportEOFForCurrentStream: Bool = false
 
     private var lastVideoWidth: Int64 = 0
     private var lastVideoHeight: Int64 = 0
@@ -576,6 +579,18 @@ public final class MPVEngine: ObservableObject {
         rezka_mpv_set_option_string(handle, "vo", "libmpv")
         rezka_mpv_set_option_string(handle, "hwdec", config.hardwareDecoding)
         rezka_mpv_set_option_string(handle, "hwdec-codecs", "all")
+        // 16-bit half-float FBO обязателен для CNN-шейдеров (Anime4K v4, FSRCNNX) — без него отрицательные
+        // активации и промежуточные тензоры обрезаются 8-битной точностью.
+        rezka_mpv_set_option_string(handle, "fbo-format", "rgba16f")
+        rezka_mpv_set_option_string(handle, "gpu-shader-cache", "yes")
+        if let cachesURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            let shaderCacheDir = cachesURL.appendingPathComponent("RezkaGlass/ShaderCache", isDirectory: true)
+            try? FileManager.default.createDirectory(at: shaderCacheDir, withIntermediateDirectories: true)
+            rezka_mpv_set_option_string(handle, "gpu-shader-cache-dir", shaderCacheDir.path)
+        }
+        rezka_mpv_set_option_string(handle, "sigmoid-upscaling", "yes")
+        rezka_mpv_set_option_string(handle, "correct-downscaling", "yes")
+        rezka_mpv_set_option_string(handle, "linear-downscaling", "yes")
         rezka_mpv_set_option_string(handle, "video-timing-offset", "0.05")
         rezka_mpv_set_option_string(handle, "interpolation-preserve", "yes")
         rezka_mpv_set_option_string(handle, "ytdl", "no")
@@ -709,6 +724,7 @@ public final class MPVEngine: ObservableObject {
         rezka_mpv_observe_property(mpv, PropID.videoWidth.rawValue, "width", MPV_FORMAT_INT64)
         rezka_mpv_observe_property(mpv, PropID.videoHeight.rawValue, "height", MPV_FORMAT_INT64)
         rezka_mpv_observe_property(mpv, PropID.videoBitrate.rawValue, "video-bitrate", MPV_FORMAT_DOUBLE)
+        rezka_mpv_observe_property(mpv, PropID.eofReached.rawValue, "eof-reached", MPV_FORMAT_FLAG)
     }
 
     // MARK: - Non-Blocking Async Property Helpers (Zero Main-Thread Locks)
@@ -748,6 +764,7 @@ public final class MPVEngine: ObservableObject {
         cookieHeader: String? = nil
     ) {
         self.currentStreamURL = url
+        self.didReportEOFForCurrentStream = false
         self.isAwaitingNewVideoFrame = true
         if telemetryTimer == nil && mpv != nil {
             startGovernorTimer()
@@ -890,6 +907,7 @@ public final class MPVEngine: ObservableObject {
             setPropertyAsync("pause", flag: true)
         }
         currentStreamURL = nil
+        didReportEOFForCurrentStream = false
         isPlaying = false
         isAwaitingNewVideoFrame = false
         isBuffering = false
@@ -1047,7 +1065,7 @@ public final class MPVEngine: ObservableObject {
         setPropertyAsync("display-fps-override", double: 0.0)
         syncLayerDisplayLinkState()
 
-        log("Применён пресет видео: \(preset.shortName), генерация кадров: \(interpolation.displayName)")
+        log("Применён пресет видео: \(preset.shortName) (GLSL: \(shaderDir.glslShaders.count), scale: \(shaderDir.scale)), генерация кадров: \(interpolation.displayName)")
     }
 
     private func detectDisplayRefreshRate() -> Double {
@@ -1234,6 +1252,15 @@ public final class MPVEngine: ObservableObject {
                     if self.isMuted != val { self.isMuted = val }
                 case .pausedForCache:
                     if self.isBuffering != val { self.isBuffering = val }
+                case .eofReached:
+                    // При `keep-open=yes` libmpv не шлёт MPV_EVENT_END_FILE в конце видео —
+                    // вместо этого выставляется флаг `eof-reached=yes`. Ловим его для автоперехода к следующей серии!
+                    if val, self.currentStreamURL != nil, self.duration > 10, !self.didReportEOFForCurrentStream {
+                        self.didReportEOFForCurrentStream = true
+                        self.playbackFinishedEventCount += 1
+                    } else if !val {
+                        self.didReportEOFForCurrentStream = false
+                    }
                 default: break
                 }
             }

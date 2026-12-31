@@ -153,10 +153,10 @@ struct EnhancementRackPopover: View {
     private func subtitle(for preset: UpscalePreset) -> String {
         switch preset {
         case .off: return "Минимальное энергопотребление"
-        case .simple2x: return "Лёгкий пространственный апскейл CAS + Lanczos"
-        case .anime4kFast: return "Оптимально для M1: чёткие контуры аниме"
-        case .anime4kModeA: return "Восстановление деталей + апскейл 2x"
-        case .anime4kModeAA: return "Двойной проход восстановления (для M1 Pro/Max)"
+        case .simple2x: return "Нейросеть FSRCNNX 2x CNN + CAS (лучше для кино и сериалов)"
+        case .anime4kFast: return "Официальный Anime4K v4 CNN-S (быстрый для M1)"
+        case .anime4kModeA: return "Официальный Anime4K v4 Mode A (восстановление + 2× CNN)"
+        case .anime4kModeAA: return "Официальный Anime4K v4 Mode A+A (максимум деталей, M1 Pro/Max)"
         }
     }
 }

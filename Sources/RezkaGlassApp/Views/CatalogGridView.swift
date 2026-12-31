@@ -183,7 +183,9 @@ struct CatalogGridView: View {
                         .padding(.top, 80)
                     } else if !rowChunks.isEmpty {
                         if isHomeMode && appState.searchQuery.isEmpty {
-                            Text(appState.filter.contentType == nil ? "Популярное сейчас" : (appState.filter.contentType?.displayName ?? "Каталог"))
+                            Text(appState.filter.contentType == nil
+                                 ? (appState.filter.sort == .popular ? "Популярное сейчас" : appState.filter.sort.displayName)
+                                 : (appState.filter.contentType?.displayName ?? "Каталог"))
                                 .font(.system(size: 20, weight: .bold))
                                 .foregroundStyle(palette.primaryText)
                                 .padding(.top, 6)
@@ -415,11 +417,14 @@ struct CatalogGridView: View {
                     .transition(.opacity)
                 } else if !appState.personalizedRecommendations.isEmpty {
                     HorizontalArrowCarousel(arrowVerticalOffset: -30, resetScrollToken: recScrollResetToken) {
-                        LazyHStack(alignment: .top, spacing: 16) {
+                        // Все 20 рекомендаций держим в готовом HStack (0 создания карточек во время горизонтального 120 Гц скролла)
+                        HStack(alignment: .top, spacing: 16) {
+                            let _ = appState.titleReactionsVersion
                             ForEach(appState.personalizedRecommendations) { rec in
                                 PersonalizedRecommendationCardView(
                                     rec: rec,
                                     isAlreadyLiked: appState.isRecommendationAlreadyLiked(rec),
+                                    isBookmarked: appState.isRecommendationBookmarked(rec),
                                     palette: palette,
                                     onOpen: {
                                         let openInBackground = NSEvent.modifierFlags.contains(.command)
@@ -433,11 +438,15 @@ struct CatalogGridView: View {
                                     },
                                     onHideLiked: {
                                         appState.hideLikedRecommendationTemporarily(rec)
+                                    },
+                                    onQuickBookmark: {
+                                        appState.quickToggleBookmark(for: rec)
                                     }
                                 )
                                 .equatable()
                             }
                         }
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.vertical, 2)
                     }
                     .frame(height: 360)
@@ -621,7 +630,7 @@ struct CatalogGridView: View {
                 .foregroundStyle(palette.primaryText)
 
             HorizontalArrowCarousel {
-                LazyHStack(spacing: 16) {
+                HStack(spacing: 16) {
                     ForEach(appState.continueWatching) { record in
                         Button {
                             appState.resumeProgress(record, autoPlay: false, enterFullscreen: false)
@@ -694,7 +703,7 @@ struct CatalogGridView: View {
                 .font(.system(size: 20, weight: .bold))
                 .foregroundStyle(palette.primaryText)
             HorizontalArrowCarousel(arrowVerticalOffset: -30) {
-                LazyHStack(alignment: .top, spacing: 18) {
+                HStack(alignment: .top, spacing: 18) {
                     let _ = appState.titleReactionsVersion
                     ForEach(items) { item in
                         MediaCardView(
@@ -708,8 +717,10 @@ struct CatalogGridView: View {
                             onAddToFolder: { folder in appState.addCardItemToBookmarkFolder(item, folder: folder) },
                             isLiked: appState.isTitleLiked(item),
                             isDisliked: appState.isTitleDisliked(item),
+                            isBookmarked: appState.isTitleBookmarked(item),
                             onToggleLike: { appState.toggleLikeForTitle(item) },
                             onToggleDislike: { appState.toggleDislikeForTitle(item) },
+                            onQuickBookmark: { appState.quickToggleBookmark(for: item) },
                             fixedPosterHeight: 252
                         )
                         .equatable()
@@ -883,7 +894,7 @@ private struct CatalogHorizontalShelfView: View, Equatable {
                 .font(.system(size: 20, weight: .bold))
                 .foregroundStyle(palette.primaryText)
             HorizontalArrowCarousel(arrowVerticalOffset: -30) {
-                LazyHStack(alignment: .top, spacing: 18) {
+                HStack(alignment: .top, spacing: 18) {
                     ForEach(items) { item in
                         MediaCardView(
                             item: item,
@@ -896,8 +907,10 @@ private struct CatalogHorizontalShelfView: View, Equatable {
                             onAddToFolder: { folder in appState.addCardItemToBookmarkFolder(item, folder: folder) },
                             isLiked: appState.isTitleLiked(item),
                             isDisliked: appState.isTitleDisliked(item),
+                            isBookmarked: appState.isTitleBookmarked(item),
                             onToggleLike: { appState.toggleLikeForTitle(item) },
                             onToggleDislike: { appState.toggleDislikeForTitle(item) },
+                            onQuickBookmark: { appState.quickToggleBookmark(for: item) },
                             fixedPosterHeight: 252
                         )
                         .equatable()
@@ -953,8 +966,10 @@ private struct CatalogCardChunkRowView: View, Equatable {
                     onAddToFolder: { folder in appState.addCardItemToBookmarkFolder(item, folder: folder) },
                     isLiked: appState.isTitleLiked(item),
                     isDisliked: appState.isTitleDisliked(item),
+                    isBookmarked: appState.isTitleBookmarked(item),
                     onToggleLike: { appState.toggleLikeForTitle(item) },
                     onToggleDislike: { appState.toggleDislikeForTitle(item) },
+                    onQuickBookmark: { appState.quickToggleBookmark(for: item) },
                     fixedPosterHeight: posterHeight
                 )
                 .equatable()
@@ -975,15 +990,18 @@ private struct CatalogCardChunkRowView: View, Equatable {
 private struct PersonalizedRecommendationCardView: View, Equatable {
     let rec: RankedRecommendation
     let isAlreadyLiked: Bool
+    let isBookmarked: Bool
     let palette: ThemePalette
     let onOpen: () -> Void
     let onDislike: () -> Void
     let onLike: () -> Void
     let onHideLiked: () -> Void
+    let onQuickBookmark: () -> Void
 
     static func == (lhs: PersonalizedRecommendationCardView, rhs: PersonalizedRecommendationCardView) -> Bool {
         lhs.rec.id == rhs.rec.id
             && lhs.isAlreadyLiked == rhs.isAlreadyLiked
+            && lhs.isBookmarked == rhs.isBookmarked
             && lhs.rec.posterURL == rhs.rec.posterURL
             && lhs.rec.ratingText == rhs.rec.ratingText
             && lhs.rec.reasonText == rhs.rec.reasonText
@@ -1031,7 +1049,6 @@ private struct PersonalizedRecommendationCardView: View, Equatable {
                                     .contentShape(Circle())
                             }
                             .buttonStyle(.plain)
-                            .help("Скрыть с полки (тайтл останется в «Понравившихся»)")
                         } else {
                             HStack(spacing: 4) {
                                 Button(action: onLike) {
@@ -1043,7 +1060,6 @@ private struct PersonalizedRecommendationCardView: View, Equatable {
                                         .contentShape(Circle())
                                 }
                                 .buttonStyle(.plain)
-                                .help("Нравится — учтём в будущих рекомендациях")
 
                                 Button(action: onDislike) {
                                     Image(systemName: "hand.thumbsdown.fill")
@@ -1054,20 +1070,40 @@ private struct PersonalizedRecommendationCardView: View, Equatable {
                                         .contentShape(Circle())
                                 }
                                 .buttonStyle(.plain)
-                                .help("Не интересно — скроем навсегда и понизим похожие")
                             }
                         }
                     }
 
                     Spacer()
 
-                    if let ratingText = rec.ratingText {
-                        Text(ratingText)
-                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.black.opacity(0.74), in: Capsule())
+                    HStack(alignment: .bottom, spacing: 6) {
+                        if let ratingText = rec.ratingText {
+                            Text(ratingText)
+                                .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.black.opacity(0.74), in: Capsule())
+                        }
+
+                        Spacer(minLength: 4)
+
+                        Button(action: onQuickBookmark) {
+                            Image(systemName: isBookmarked ? "bookmark.fill" : "bookmark")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundStyle(isBookmarked ? .yellow : .white.opacity(0.92))
+                                .frame(width: 26, height: 26)
+                                .background(Color.black.opacity(0.78), in: Circle())
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(
+                                            isBookmarked ? Color.yellow.opacity(0.80) : Color.white.opacity(0.18),
+                                            lineWidth: 0.9
+                                        )
+                                )
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
                 .padding(9)

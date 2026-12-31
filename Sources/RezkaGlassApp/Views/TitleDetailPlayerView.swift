@@ -109,39 +109,56 @@ struct TitleDetailPlayerView: View {
 
                         // 8. Отзывы зрителей — скрыты в офлайн-режиме
                         if !appState.isActiveTabOffline {
+                            let contentColW = max(320, min(1240, viewportW) - 72)
+                            let eagerReviewCount = min(25, detail.reviews.count)
                             VStack(spacing: 12) {
                                 reviewsHeaderRow(detail)
-                                    .padding(.horizontal, 36)
-                                    .frame(maxWidth: 1240, alignment: .leading)
-                                    .frame(maxWidth: .infinity)
+                                    .frame(width: contentColW, alignment: .leading)
 
-                                LazyVStack(spacing: 10) {
-                                    ForEach(detail.reviews) { rev in
+                                // Первые 25 комментариев (обычно вся 1-я страница) рендерятся сразу с фиксированной шириной —
+                                // 0 пересчётов высоты documentView и 0 создания вью во время 120 Гц прокрутки!
+                                VStack(spacing: 10) {
+                                    ForEach(Array(detail.reviews.prefix(eagerReviewCount))) { rev in
                                         ReviewRowView(
                                             review: rev,
+                                            contentWidth: contentColW,
                                             palette: palette,
                                             onToggleLike: {
                                                 appState.toggleLikeOnReview(rev)
                                             }
                                         )
                                         .equatable()
-                                        .padding(.horizontal, 36)
-                                        .frame(maxWidth: 1240, alignment: .leading)
-                                        .frame(maxWidth: .infinity)
                                     }
+                                }
+                                .frame(width: contentColW, alignment: .leading)
+
+                                if detail.reviews.count > eagerReviewCount {
+                                    LazyVStack(spacing: 10) {
+                                        ForEach(Array(detail.reviews.dropFirst(eagerReviewCount))) { rev in
+                                            ReviewRowView(
+                                                review: rev,
+                                                contentWidth: contentColW,
+                                                palette: palette,
+                                                onToggleLike: {
+                                                    appState.toggleLikeOnReview(rev)
+                                                }
+                                            )
+                                            .equatable()
+                                        }
+                                    }
+                                    .frame(width: contentColW, alignment: .leading)
                                 }
 
                                 if appState.hasMoreComments || detail.commentsTotalCount > detail.reviews.count {
                                     reviewsLoadMoreRow
-                                        .padding(.horizontal, 36)
                                         .padding(.top, 4)
                                         .padding(.bottom, 34)
-                                        .frame(maxWidth: 1240, alignment: .leading)
-                                        .frame(maxWidth: .infinity)
+                                        .frame(width: contentColW, alignment: .leading)
                                 } else {
                                     Color.clear.frame(height: 24)
                                 }
                             }
+                            .frame(width: viewportW, alignment: .center)
                         } else {
                             Color.clear.frame(height: 28)
                         }
@@ -1226,6 +1243,18 @@ struct TitleDetailPlayerView: View {
                             .foregroundStyle(palette.secondaryText)
 
                         if !appState.isActiveTabOffline {
+                            let seasonEpisodes = activeSeason.episodes
+                            let downloadedInSeasonCount = seasonEpisodes.filter { ep in
+                                downloadManager.isEpisodeDownloaded(
+                                    titleId: detail.item.id,
+                                    season: ep.season,
+                                    episode: ep.episode,
+                                    dubbingId: activeDubId
+                                )
+                            }.count
+                            let isEntireSeasonDownloaded = !seasonEpisodes.isEmpty && downloadedInSeasonCount == seasonEpisodes.count
+                            let remainingToDownloadInSeason = max(0, seasonEpisodes.count - downloadedInSeasonCount)
+
                             if remainingForTitle > 0 {
                                 Button {
                                     tabManager.showCatalogHome()
@@ -1243,6 +1272,19 @@ struct TitleDetailPlayerView: View {
                                     .contentShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
+                            } else if isEntireSeasonDownloaded {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 13, weight: .semibold))
+                                    Text("Сезон скачан")
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                }
+                                .foregroundStyle(.green)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 5.5)
+                                .background(Color.green.opacity(0.14), in: Capsule())
+                                .overlay(Capsule().strokeBorder(Color.green.opacity(0.35), lineWidth: 0.7))
+                                .help("Все \(seasonEpisodes.count) серий \(activeSeason.number)-го сезона уже сохранены на диске")
                             } else {
                                 Button {
                                     appState.downloadSeason(detail: detail, season: activeSeason)
@@ -1250,7 +1292,7 @@ struct TitleDetailPlayerView: View {
                                     HStack(spacing: 6) {
                                         Image(systemName: "arrow.down.circle.fill")
                                             .font(.system(size: 12.5, weight: .semibold))
-                                        Text("Скачать сезон")
+                                        Text(downloadedInSeasonCount > 0 ? "Докачать сезон (\(remainingToDownloadInSeason))" : "Скачать сезон")
                                             .font(.system(size: 12.5, weight: .semibold))
                                     }
                                     .foregroundStyle(palette.primaryText)
@@ -2193,6 +2235,7 @@ private struct SiteRatingStarsBarView: View {
 /// чтобы прокрутка длинной ленты отзывов оставалась плавной (120 Гц).
 private struct ReviewRowView: View, Equatable {
     let review: TitleReview
+    let contentWidth: CGFloat
     let palette: ThemePalette
     let onToggleLike: () -> Void
 
@@ -2202,10 +2245,13 @@ private struct ReviewRowView: View, Equatable {
         lhs.review.id == rhs.review.id
             && lhs.review.likesCount == rhs.review.likesCount
             && lhs.review.isLiked == rhs.review.isLiked
+            && lhs.contentWidth == rhs.contentWidth
             && lhs.palette.isDark == rhs.palette.isDark
     }
 
     var body: some View {
+        let indent = CGFloat(min(review.depth, 4)) * 24
+        let cardWidth = max(240, contentWidth - indent)
         let cardFill = palette.isDark
             ? Color(red: 0.095, green: 0.105, blue: 0.135)
             : Color.white
@@ -2240,7 +2286,6 @@ private struct ReviewRowView: View, Equatable {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .help("Оценить отзыв")
             }
 
             if !review.hasSpoiler && review.parts.count == 1, let onlyText = review.parts.first?.text {
@@ -2248,7 +2293,7 @@ private struct ReviewRowView: View, Equatable {
                     .font(.system(size: 14.5))
                     .foregroundStyle(palette.primaryText.opacity(0.92))
                     .lineSpacing(4.5)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
             } else {
                 VStack(alignment: .leading, spacing: 7) {
                     ForEach(Array(review.parts.enumerated()), id: \.offset) { idx, part in
@@ -2265,10 +2310,6 @@ private struct ReviewRowView: View, Equatable {
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
                                 .background(Color.orange.opacity(0.13), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                        .strokeBorder(Color.orange.opacity(0.32), lineWidth: 0.75)
-                                )
                                 .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                             }
                             .buttonStyle(.plain)
@@ -2277,7 +2318,7 @@ private struct ReviewRowView: View, Equatable {
                                 .font(.system(size: 14.5))
                                 .foregroundStyle(palette.primaryText.opacity(0.92))
                                 .lineSpacing(4.5)
-                                .fixedSize(horizontal: false, vertical: true)
+                                .multilineTextAlignment(.leading)
                                 .padding(part.isSpoiler ? 10 : 0)
                                 .background(
                                     part.isSpoiler ? Color.orange.opacity(0.08) : Color.clear,
@@ -2289,16 +2330,9 @@ private struct ReviewRowView: View, Equatable {
             }
         }
         .padding(15)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(cardFill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(palette.border, lineWidth: 0.75)
-        )
-        .padding(.leading, CGFloat(min(review.depth, 4)) * 24)
+        .frame(width: cardWidth, alignment: .leading)
+        .background(cardFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.leading, indent)
     }
 }
 
@@ -2453,7 +2487,6 @@ private struct EpisodeGridCardButton: View {
                     }
                     .buttonStyle(.plain)
                     .padding(.trailing, 8)
-                    .help("Отменить загрузку серии")
                 } else if isDownloaded {
                     Button(action: onRequestDeleteDownloaded) {
                         Image(systemName: "internaldrive.fill")
@@ -2464,7 +2497,6 @@ private struct EpisodeGridCardButton: View {
                     }
                     .buttonStyle(.plain)
                     .padding(.trailing, 6)
-                    .help("Серия скачана на диск · нажмите, чтобы удалить")
                 } else {
                     Button(action: onDownloadSingle) {
                         Image(systemName: "arrow.down.circle")
@@ -2475,7 +2507,6 @@ private struct EpisodeGridCardButton: View {
                     }
                     .buttonStyle(.plain)
                     .padding(.trailing, 6)
-                    .help("Скачать \(episode.title)")
                 }
             }
         }

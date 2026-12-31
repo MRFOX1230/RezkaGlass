@@ -53,60 +53,69 @@ public struct VideoEnhancementPipeline: Sendable {
             )
 
         case .simple2x:
-            // Ultra-lightweight Apple Silicon preset: ewa_lanczossharp + single-pass CAS
-            let cas = path("Simple2x_CAS.glsl")
-            let shaders = FileManager.default.fileExists(atPath: cas) ? [cas] : []
+            // Настоящий нейросетевой апскейл 2x для фильмов и сериалов (FSRCNNX 8-0-4-1 CNN на LUMA) + мягкий CAS
+            let candidates = [
+                path("FSRCNNX_x2_8-0-4-1.glsl"),
+                path("Simple2x_CAS.glsl")
+            ].filter { FileManager.default.fileExists(atPath: $0) }
             return MPVShaderDirective(
                 scale: "ewa_lanczossharp",
                 cscale: "spline36",
                 dscale: "mitchell",
-                glslShaders: shaders,
-                estimatedGPULoadPercent: 18
+                glslShaders: candidates,
+                estimatedGPULoadPercent: 28
             )
 
         case .anime4kFast:
-            // M1 Base safe Anime4K: Highlight clamp + Fast Lite single-pass edge restoration
+            // Официальный Anime4K v4 CNN-S (быстрый для M1): Clamp + Restore CNN S + Upscale CNN x2 S
             let candidates = [
                 path("Anime4K_Clamp_Highlights.glsl"),
-                path("Anime4K_Fast_Lite.glsl")
+                path("Anime4K_Restore_CNN_S.glsl"),
+                path("Anime4K_Upscale_CNN_x2_S.glsl")
             ].filter { FileManager.default.fileExists(atPath: $0) }
             return MPVShaderDirective(
                 scale: "spline36",
                 cscale: "spline36",
                 dscale: "mitchell",
                 glslShaders: candidates,
-                estimatedGPULoadPercent: 32
+                estimatedGPULoadPercent: 38
             )
 
         case .anime4kModeA:
-            // Anime4K Mode A: Clamp + Restore + Upscale x2
+            // Официальный Anime4K v4 Mode A: Clamp + Restore CNN M + Upscale x2 M + AutoDownscale + Upscale x2 S
             let candidates = [
                 path("Anime4K_Clamp_Highlights.glsl"),
                 path("Anime4K_Restore_CNN_M.glsl"),
-                path("Anime4K_Upscale_CNN_x2_M.glsl")
+                path("Anime4K_Upscale_CNN_x2_M.glsl"),
+                path("Anime4K_AutoDownscalePre_x2.glsl"),
+                path("Anime4K_AutoDownscalePre_x4.glsl"),
+                path("Anime4K_Upscale_CNN_x2_S.glsl")
             ].filter { FileManager.default.fileExists(atPath: $0) }
             return MPVShaderDirective(
                 scale: "ewa_lanczossharp",
                 cscale: "spline36",
                 dscale: "mitchell",
                 glslShaders: candidates,
-                estimatedGPULoadPercent: 54
+                estimatedGPULoadPercent: 58
             )
 
         case .anime4kModeAA:
-            // Anime4K Mode A+A: Double restoration + Upscale x2 (M1 Pro / Max recommended)
+            // Официальный Anime4K v4 Mode A+A: двойное CNN-восстановление + двойной апскейл 2x (M1 Pro / Max)
             let candidates = [
                 path("Anime4K_Clamp_Highlights.glsl"),
                 path("Anime4K_Restore_CNN_M.glsl"),
                 path("Anime4K_Upscale_CNN_x2_M.glsl"),
-                path("Anime4K_Restore_CNN_M.glsl")
+                path("Anime4K_Restore_CNN_M.glsl"),
+                path("Anime4K_AutoDownscalePre_x2.glsl"),
+                path("Anime4K_AutoDownscalePre_x4.glsl"),
+                path("Anime4K_Upscale_CNN_x2_S.glsl")
             ].filter { FileManager.default.fileExists(atPath: $0) }
             return MPVShaderDirective(
                 scale: "ewa_lanczossharp",
                 cscale: "ewa_lanczossharp",
                 dscale: "mitchell",
                 glslShaders: candidates,
-                estimatedGPULoadPercent: 72
+                estimatedGPULoadPercent: 76
             )
         }
     }

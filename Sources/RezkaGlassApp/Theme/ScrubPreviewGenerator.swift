@@ -26,9 +26,15 @@ public final class ScrubPreviewGenerator: @unchecked Sendable {
         max(0, Int((time / 4.0).rounded()) * 4)
     }
 
-    /// Выбирает самый быстрый лёгкий `.mp4` для превью из текущего `StreamBundle`.
+    /// Выбирает самый быстрый лёгкий `.mp4` для превью из текущего `StreamBundle` (приоритет — локальный файл на диске).
     public static func previewURL(from bundle: StreamBundle?, fallbackURL: URL?) -> URL? {
+        if let fallbackURL, fallbackURL.isFileURL {
+            return fallbackURL
+        }
         if let bundle, !bundle.sources.isEmpty {
+            if let localMP4 = bundle.sources.compactMap(\.mp4URL).first(where: \.isFileURL) {
+                return localMP4
+            }
             let lowestFirst = bundle.sources.sorted { $0.quality < $1.quality }
             for src in lowestFirst {
                 if let mp4 = src.allCandidateURLs.first(where: { $0.pathExtension.lowercased() == "mp4" }) {
