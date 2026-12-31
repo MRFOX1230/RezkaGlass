@@ -4,8 +4,11 @@ import RezkaCore
 
 struct TabStripView: View {
     @Environment(\.themePalette) private var palette
-    @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var tabManager: TabManager
+
+    let themeMode: AppThemeMode
+    let onSelectTheme: (AppThemeMode) -> Void
+    let onToggleWindowZoom: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
@@ -33,7 +36,7 @@ struct TabStripView: View {
                     // Пустая область верхней панели позади и справа от вкладок (до иконки темы):
                     // перетаскивание двигает окно, а двойной клик разворачивает окно на весь экран / возвращает прежний размер.
                     TitlebarEmptySpaceView(onDoubleClick: {
-                        appState.toggleWindowZoom()
+                        onToggleWindowZoom()
                     })
                     .frame(width: geo.size.width, height: geo.size.height)
 
@@ -81,18 +84,18 @@ struct TabStripView: View {
                 Menu {
                     ForEach(AppThemeMode.allCases) { mode in
                         Button {
-                            appState.setThemeMode(mode)
+                            onSelectTheme(mode)
                         } label: {
                             HStack {
                                 Label(mode.displayName, systemImage: mode.iconName)
-                                if appState.config.appearance.themeMode == mode {
+                                if themeMode == mode {
                                     Image(systemName: "checkmark")
                                 }
                             }
                         }
                     }
                 } label: {
-                    Image(systemName: appState.config.appearance.themeMode.iconName)
+                    Image(systemName: themeMode.iconName)
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(palette.primaryText)
                         .frame(width: 28, height: 28)
@@ -102,7 +105,7 @@ struct TabStripView: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .help("Тема: \(appState.config.appearance.themeMode.displayName)")
+                .help("Тема: \(themeMode.displayName)")
             }
             .padding(.trailing, 10)
         }
@@ -233,13 +236,10 @@ private struct TabPillView: View, Equatable {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(isActive ? palette.selectedFill : (isHovering ? palette.subtleFill.opacity(1.3) : palette.subtleFill))
                 if tab.progressFraction > 0.01 {
-                    GeometryReader { geo in
-                        Rectangle()
-                            .fill(palette.accent)
-                            .frame(width: geo.size.width * tab.progressFraction, height: 2.2)
-                            .frame(maxHeight: .infinity, alignment: .bottom)
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    Rectangle()
+                        .fill(palette.accent)
+                        .frame(width: pillWidth * min(max(tab.progressFraction, 0), 1), height: 2.2)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
             }
         )

@@ -40,6 +40,7 @@ private struct WindowFullscreenBridge: NSViewRepresentable {
     final class Coordinator: NSObject {
         let appState: AppState
         private weak var observedWindow: NSWindow?
+        private var clickOutsideMonitor: Any?
 
         init(appState: AppState) {
             self.appState = appState
@@ -47,14 +48,49 @@ private struct WindowFullscreenBridge: NSViewRepresentable {
 
         deinit {
             NotificationCenter.default.removeObserver(self)
+            if let clickOutsideMonitor {
+                NSEvent.removeMonitor(clickOutsideMonitor)
+            }
         }
 
         func attach(to window: NSWindow) {
             guard observedWindow !== window else { return }
             NotificationCenter.default.removeObserver(self)
+            if let clickOutsideMonitor {
+                NSEvent.removeMonitor(clickOutsideMonitor)
+                self.clickOutsideMonitor = nil
+            }
             observedWindow = window
             window.collectionBehavior.insert([.fullScreenPrimary, .managed])
             window.isReleasedWhenClosed = false
+
+            // Снимаем фокус с поля поиска (или любого текстового поля), если пользователь кликнул в другую область окна
+            clickOutsideMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
+                guard let self, let win = self.observedWindow, event.window === win else { return event }
+                guard let fr = win.firstResponder as? NSView,
+                      fr is NSTextView || fr is NSTextField else {
+                    return event
+                }
+                // Находим родительский NSTextField (для field editor NSTextView)
+                var fieldContainer: NSView = fr
+                var cur: NSView? = fr
+                while let v = cur {
+                    if v is NSTextField {
+                        fieldContainer = v
+                        break
+                    }
+                    cur = v.superview
+                }
+                let hit = win.contentView?.hitTest(event.locationInWindow)
+                if hit == nil || !hit!.isDescendant(of: fieldContainer) {
+                    weak let capturedFR = fr
+                    DispatchQueue.main.async { [weak win] in
+                        guard let win, win.firstResponder === capturedFR else { return }
+                        win.makeFirstResponder(nil)
+                    }
+                }
+                return event
+            }
 
             // Перехватываем клик по красному крестику (×): скрываем окно в фоне вместо уничтожения,
             // чтобы повторный клик по иконке в Dock мгновенно возвращал окно на экран.
@@ -314,7 +350,11 @@ struct MainShellView: View {
                 // Основной интерфейс всегда остаётся в иерархии (не уничтожается при входе в полноэкранный плеер),
                 // благодаря чему при выходе из Fullscreen позиция прокрутки на странице тайтла сохраняется до пикселя.
                 VStack(spacing: 0) {
-                    TabStripView()
+                    TabStripView(
+                        themeMode: appState.config.appearance.themeMode,
+                        onSelectTheme: { mode in appState.setThemeMode(mode) },
+                        onToggleWindowZoom: { appState.toggleWindowZoom() }
+                    )
 
                     HStack(spacing: 0) {
                         SidebarView()

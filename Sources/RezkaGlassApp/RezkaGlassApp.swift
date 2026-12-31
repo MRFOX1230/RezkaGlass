@@ -118,7 +118,11 @@ struct RezkaGlassApp: App {
                 Divider()
 
                 Button("Воспроизведение / Пауза") {
-                    appState.player.togglePlayPause()
+                    if appState.player.currentStreamURL == nil {
+                        appState.startActiveTabPlayback()
+                    } else {
+                        appState.player.togglePlayPause()
+                    }
                 }
                 .keyboardShortcut("k", modifiers: [.command])
 

@@ -424,6 +424,7 @@ struct CatalogGridView: View {
                             ForEach(appState.personalizedRecommendations) { rec in
                                 PersonalizedRecommendationCardView(
                                     rec: rec,
+                                    isAlreadyLiked: appState.isRecommendationAlreadyLiked(rec),
                                     palette: palette,
                                     onOpen: {
                                         let openInBackground = NSEvent.modifierFlags.contains(.command)
@@ -434,6 +435,9 @@ struct CatalogGridView: View {
                                     },
                                     onLike: {
                                         appState.likePersonalizedRecommendation(rec)
+                                    },
+                                    onHideLiked: {
+                                        appState.hideLikedRecommendationTemporarily(rec)
                                     }
                                 )
                                 .equatable()
@@ -975,13 +979,16 @@ private struct CatalogCardChunkRowView: View, Equatable {
 
 private struct PersonalizedRecommendationCardView: View, Equatable {
     let rec: RankedRecommendation
+    let isAlreadyLiked: Bool
     let palette: ThemePalette
     let onOpen: () -> Void
     let onDislike: () -> Void
     let onLike: () -> Void
+    let onHideLiked: () -> Void
 
     static func == (lhs: PersonalizedRecommendationCardView, rhs: PersonalizedRecommendationCardView) -> Bool {
         lhs.rec.id == rhs.rec.id
+            && lhs.isAlreadyLiked == rhs.isAlreadyLiked
             && lhs.rec.posterURL == rhs.rec.posterURL
             && lhs.rec.ratingText == rhs.rec.ratingText
             && lhs.rec.reasonText == rhs.rec.reasonText
@@ -1019,28 +1026,41 @@ private struct PersonalizedRecommendationCardView: View, Equatable {
 
                         Spacer(minLength: 4)
 
-                        HStack(spacing: 4) {
-                            Button(action: onLike) {
-                                Image(systemName: "hand.thumbsup.fill")
+                        if isAlreadyLiked {
+                            Button(action: onHideLiked) {
+                                Image(systemName: "xmark")
                                     .font(.system(size: 10.5, weight: .bold))
-                                    .foregroundStyle(.green)
+                                    .foregroundStyle(.white.opacity(0.92))
                                     .frame(width: 26, height: 26)
                                     .background(Color.black.opacity(0.72), in: Circle())
                                     .contentShape(Circle())
                             }
                             .buttonStyle(.plain)
-                            .help("Нравится — учтём в будущих рекомендациях")
+                            .help("Скрыть с полки (тайтл останется в «Понравившихся»)")
+                        } else {
+                            HStack(spacing: 4) {
+                                Button(action: onLike) {
+                                    Image(systemName: "hand.thumbsup.fill")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                        .foregroundStyle(.green)
+                                        .frame(width: 26, height: 26)
+                                        .background(Color.black.opacity(0.72), in: Circle())
+                                        .contentShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .help("Нравится — учтём в будущих рекомендациях")
 
-                            Button(action: onDislike) {
-                                Image(systemName: "hand.thumbsdown.fill")
-                                    .font(.system(size: 10.5, weight: .bold))
-                                    .foregroundStyle(.red.opacity(0.92))
-                                    .frame(width: 26, height: 26)
-                                    .background(Color.black.opacity(0.72), in: Circle())
-                                    .contentShape(Circle())
+                                Button(action: onDislike) {
+                                    Image(systemName: "hand.thumbsdown.fill")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                        .foregroundStyle(.red.opacity(0.92))
+                                        .frame(width: 26, height: 26)
+                                        .background(Color.black.opacity(0.72), in: Circle())
+                                        .contentShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .help("Не интересно — скроем навсегда и понизим похожие")
                             }
-                            .buttonStyle(.plain)
-                            .help("Не интересно — скроем навсегда и понизим похожие")
                         }
                     }
 

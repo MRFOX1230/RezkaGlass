@@ -95,6 +95,7 @@ public final class AppState: ObservableObject {
     @Published public var watchedEpisodeKeys: Set<String> = []
     @Published public var isLoadingCatalog: Bool = false
     @Published public var isLoadingDetail: Bool = false
+    @Published public var isStartingPlayback: Bool = false
     @Published public var statusBanner: String?
     @Published public var isAuthenticated: Bool = false
     @Published public var hasCheckedInitialAuth: Bool = false
@@ -448,9 +449,36 @@ public final class AppState: ObservableObject {
                         self.exitPlayerFullscreen()
                     }
                     // При уходе из вкладки видео в любой другой раздел/область (Главная, История, Закладки, Настройки и т.д.)
-                    // ставим видео на паузу, если оно играет и НЕ находится в режиме «Картинка в картинке» (PiP).
-                    if !self.isPiPMode && self.player.isPlaying {
-                        self.player.setPaused(true)
+                    // сохраняем точную секунду и полностью останавливаем фоновый поток/буфер libmpv (если не в режиме PiP),
+                    // чтобы не оставлять OpenGL/декодер активными и не снижать плавность остального интерфейса.
+                    if !self.isPiPMode {
+                        if let prevID = self.loadedPlayerTabID,
+                           self.player.currentStreamURL != nil,
+                           self.player.currentTime > 0.5 {
+                            let savedTime = self.player.currentTime
+                            let savedDur = self.player.duration
+                            self.tabManager.updatePlaybackState(
+                                tabID: prevID,
+                                timestamp: savedTime,
+                                duration: savedDur,
+                                persistToDisk: true
+                            )
+                            if let prevTab = self.tabManager.tabs.first(where: { $0.id == prevID }) {
+                                Task {
+                                    await self.pushEpisodeProgressToRezkaServer(
+                                        tab: prevTab,
+                                        positionSeconds: savedTime,
+                                        durationSeconds: savedDur,
+                                        force: true
+                                    )
+                                }
+                            }
+                        }
+                        self.streamLoadTask?.cancel()
+                        self.isStartingPlayback = false
+                        self.player.stopForIdle()
+                        self.loadedPlayerTabID = nil
+                        self.loadedPlayerContextKey = nil
                     }
                 } else if let session = self.tabManager.tabs.first(where: { $0.id == newTabID }) {
                     // Снимаем фокус с поля поиска/настроек при открытии вкладки видео, чтобы клавиатура плеера работала сразу
@@ -2517,6 +2545,20 @@ public final class AppState: ObservableObject {
         replacePersonalizedRecommendation(removing: rec)
     }
 
+    public func isRecommendationAlreadyLiked(_ rec: RankedRecommendation) -> Bool {
+        if !likedRecommendationKeys.isDisjoint(with: allReactionKeys(for: rec)) {
+            return true
+        }
+        let lowerReason = rec.reasonText.lowercased()
+        return lowerReason.contains("пересмотр") || lowerReason.contains("понрав")
+    }
+
+    /// Убирает уже залайканный тайтл с текущей полки рекомендаций без снятия лайка и без добавления в дизлайки.
+    public func hideLikedRecommendationTemporarily(_ rec: RankedRecommendation) {
+        recentlyShownRecommendationKeys.append(rec.normalizedKey)
+        replacePersonalizedRecommendation(removing: rec)
+    }
+
     /// Мгновенно убирает оценённую карточку и докладывает замену из резерва, чтобы рекомендаций всегда оставалось 20.
     private func replacePersonalizedRecommendation(removing rec: RankedRecommendation) {
         withAnimation(.easeOut(duration: 0.2)) {
@@ -3501,7 +3543,43 @@ public final class AppState: ObservableObject {
         }
     }
 
+    /// Явный запуск воспроизведения на текущей вкладке (по клику на «Смотреть», кнопку Play, Пробел или выбор серии).
+    /// Видео НЕ подгружается фоном при простом открытии страницы тайтла — только по команде пользователя.
+    public func startActiveTabPlayback() {
+        guard let session = tabManager.activeTab, let detail = activeDetail else { return }
+        if player.currentStreamURL != nil && loadedPlayerTabID == session.id {
+            player.setPaused(false)
+            return
+        }
+        isStartingPlayback = true
+        let normalized = normalizeSessionSeasonIfNeeded(session, detail: detail)
+        loadedPlayerTabID = normalized.id
+        loadedPlayerContextKey = playerContextKey(for: normalized)
+        loadStreamForSession(normalized, detail: detail, autoPlay: true)
+        detectIntroOutroIfNeeded(duration: max(normalized.duration, player.duration, 1440))
+    }
+
+    private func pruneInMemoryTitleCaches() {
+        let openTitleIDs = Set(tabManager.tabs.map(\.titleId))
+        if detailCache.count > 12 {
+            for key in detailCache.keys where !openTitleIDs.contains(key) {
+                detailCache.removeValue(forKey: key)
+                if detailCache.count <= 10 { break }
+            }
+        }
+        if imdbRecommendationsCache.count > 12 {
+            for key in imdbRecommendationsCache.keys where !openTitleIDs.contains(key) {
+                imdbRecommendationsCache.removeValue(forKey: key)
+                if imdbRecommendationsCache.count <= 10 { break }
+            }
+        }
+        if streamBundleCache.count > 16 {
+            streamBundleCache.removeAll(keepingCapacity: true)
+        }
+    }
+
     private func rehydrateActiveTab(_ session: TabSession, autoPlay: Bool = false) {
+        pruneInMemoryTitleCaches()
         // Офлайн-режим: 0 сетевых запросов к HDRezka, только скачанные озвучки и серии, без рекомендаций и комментариев!
         if offlineTabIDs.contains(session.id),
            let offlineRec = downloadManager.offlineRecord(for: session.titleId) {
@@ -3509,16 +3587,23 @@ public final class AppState: ObservableObject {
             streamLoadTask?.cancel()
             skipDetectTask?.cancel()
             isLoadingDetail = false
+            isStartingPlayback = autoPlay
             streamDiagnosis = nil
             triedFallbackURLs.removeAll()
 
             let offlineDetail = offlineRec.toOfflineMediaDetail(preferredDubbingId: session.selectedDubbingId)
             self.activeDetail = offlineDetail
             self.imdbRecommendations = []
-            loadedPlayerTabID = session.id
-            loadedPlayerContextKey = playerContextKey(for: session)
             let normalized = normalizeSessionSeasonIfNeeded(session, detail: offlineDetail)
-            loadStreamForSession(normalized, detail: offlineDetail, autoPlay: autoPlay)
+            if autoPlay {
+                loadedPlayerTabID = session.id
+                loadedPlayerContextKey = playerContextKey(for: normalized)
+                loadStreamForSession(normalized, detail: offlineDetail, autoPlay: true)
+            } else {
+                loadedPlayerTabID = nil
+                loadedPlayerContextKey = nil
+                player.stopForIdle(preserveTime: normalized.playbackTimestamp, preserveDuration: normalized.duration)
+            }
             return
         }
         let newContextKey = playerContextKey(for: session)
@@ -3553,11 +3638,17 @@ public final class AppState: ObservableObject {
             )
         }
 
-        loadedPlayerTabID = session.id
-        loadedPlayerContextKey = newContextKey
+        isStartingPlayback = autoPlay
+        if autoPlay {
+            loadedPlayerTabID = session.id
+            loadedPlayerContextKey = newContextKey
+        } else {
+            loadedPlayerTabID = nil
+            loadedPlayerContextKey = nil
+            player.stopForIdle(preserveTime: session.playbackTimestamp, preserveDuration: session.duration)
+        }
 
-        // Отменяем любые старые фоновые загрузки предыдущей вкладки и сохраняем таймкод/длительность
-        // новой вкладки на скраббере без мигания `00:00` и без лишнего `stop`, если поток уже в кэше.
+        // Отменяем любые старые фоновые загрузки предыдущей вкладки
         detailLoadTask?.cancel()
         streamLoadTask?.cancel()
         skipDetectTask?.cancel()
@@ -3568,27 +3659,14 @@ public final class AppState: ObservableObject {
         if let cachedDetail, detailCache[session.titleId] == nil {
             detailCache[session.titleId] = cachedDetail
         }
-        let hasInstantCachedStream: Bool = {
-            guard let detail = cachedDetail, cachedPlaybackHeaders != nil else { return false }
-            let defaultDubId = detail.activeDubbingId ?? detail.dubbings.first?.id
-            let translatorId = session.selectedDubbingId ?? defaultDubId ?? "111"
-            let key = "\(detail.item.id)|\(translatorId)|\(session.season)|\(session.episode)"
-            if let entry = streamBundleCache[key], Date().timeIntervalSince(entry.cachedAt) < 1800 {
-                return true
-            }
-            if detail.initialStream != nil,
-               (session.selectedDubbingId == nil || session.selectedDubbingId == defaultDubId),
-               session.season == 1 && session.episode == 1 {
-                return true
-            }
-            return false
-        }()
 
-        player.prepareForTabSwitch(
-            targetTime: session.playbackTimestamp,
-            targetDuration: session.duration,
-            stopCurrent: !hasInstantCachedStream
-        )
+        if autoPlay {
+            player.prepareForTabSwitch(
+                targetTime: session.playbackTimestamp,
+                targetDuration: session.duration,
+                stopCurrent: true
+            )
+        }
 
         let defaultPreset = config.enhancements.preset(for: session.contentType)
         if player.activePreset != defaultPreset || player.activeInterpolation != config.enhancements.frameInterpolation {
@@ -3618,9 +3696,14 @@ public final class AppState: ObservableObject {
                 guard let self, self.tabManager.activeTabID == session.id else { return }
                 let syncedSession = await self.applyServerResumePositionIfNewer(session: session, detail: cached)
                 let normalizedSession = self.normalizeSessionSeasonIfNeeded(syncedSession, detail: cached)
-                self.loadedPlayerContextKey = self.playerContextKey(for: normalizedSession)
-                self.loadStreamForSession(normalizedSession, detail: cached, autoPlay: autoPlay)
-                self.detectIntroOutroIfNeeded(duration: max(normalizedSession.duration, self.player.duration, 1440))
+                if autoPlay {
+                    self.loadedPlayerTabID = normalizedSession.id
+                    self.loadedPlayerContextKey = self.playerContextKey(for: normalizedSession)
+                    self.loadStreamForSession(normalizedSession, detail: cached, autoPlay: true)
+                    self.detectIntroOutroIfNeeded(duration: max(normalizedSession.duration, self.player.duration, 1440))
+                } else {
+                    self.player.stopForIdle(preserveTime: normalizedSession.playbackTimestamp, preserveDuration: normalizedSession.duration)
+                }
             }
             return
         }
@@ -3715,11 +3798,16 @@ public final class AppState: ObservableObject {
                         session: self.tabManager.activeTab ?? session,
                         detail: detail
                     )
-                    // Подготавливаем поток и список качеств НА ПАУЗЕ (без автозапуска при входе на страницу!)
                     let latestSession = self.normalizeSessionSeasonIfNeeded(syncedSession, detail: detail)
-                    self.loadedPlayerContextKey = self.playerContextKey(for: latestSession)
-                    self.loadStreamForSession(latestSession, detail: detail, autoPlay: autoPlay)
-                    self.detectIntroOutroIfNeeded(duration: max(latestSession.duration, self.player.duration, 1440))
+                    if autoPlay {
+                        self.loadedPlayerTabID = latestSession.id
+                        self.loadedPlayerContextKey = self.playerContextKey(for: latestSession)
+                        self.loadStreamForSession(latestSession, detail: detail, autoPlay: true)
+                        self.detectIntroOutroIfNeeded(duration: max(latestSession.duration, self.player.duration, 1440))
+                    } else {
+                        // Не подгружаем видеопоток фоном при простом открытии страницы тайтла — старт только по клику Play!
+                        self.player.stopForIdle(preserveTime: latestSession.playbackTimestamp, preserveDuration: latestSession.duration)
+                    }
                 }
             } catch let error as CatalogClientError {
                 if case .antiBotChallenge(let url) = error {
@@ -3862,6 +3950,7 @@ public final class AppState: ObservableObject {
         streamDiagnosis = nil
         tabManager.updatePlaybackState(tabID: session.id, timestamp: 0, season: season, episode: episode)
         if let updated = tabManager.activeTab {
+            isStartingPlayback = true
             loadedPlayerTabID = updated.id
             loadedPlayerContextKey = playerContextKey(for: updated)
             loadStreamForSession(updated, detail: detail, autoPlay: true)
@@ -4199,6 +4288,7 @@ public final class AppState: ObservableObject {
         // Если вкладка открыта строго в офлайн-режиме, а файла нет — не лезем в сеть
         if offlineTabIDs.contains(session.id) {
             streamLoadTask?.cancel()
+            isStartingPlayback = false
             streamDiagnosis = StreamFailureDiagnosis(
                 title: "Серия не скачана офлайн",
                 reasonDetail: "Эта серия не загружена для выбранной озвучки. Откройте страницу онлайн, чтобы посмотреть или скачать её.",
@@ -4264,6 +4354,7 @@ public final class AppState: ObservableObject {
         }
 
         streamLoadTask = Task {
+            defer { self.isStartingPlayback = false }
             let (ua, referer, cookie, _) = await catalogClient.playbackHTTPHeaders()
             self.cachedPlaybackHeaders = (ua, referer, cookie)
             guard !Task.isCancelled, self.tabManager.activeTabID == session.id else { return }

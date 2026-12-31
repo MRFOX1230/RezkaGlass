@@ -352,7 +352,7 @@ struct TitleDetailPlayerView: View {
                         withAnimation(.easeInOut(duration: 0.3)) {
                             scrollProxy.scrollTo(playerAnchorID, anchor: .center)
                         }
-                        appState.player.setPaused(false)
+                        appState.startActiveTabPlayback()
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "play.fill")
@@ -1062,34 +1062,49 @@ struct TitleDetailPlayerView: View {
             } else if appState.isPlayerFullscreen {
                 Color.black
             } else {
-                MPVMetalHostView(
-                    engine: appState.player,
-                    holdThresholdMs: appState.config.player.holdThresholdMilliseconds,
-                    holdSpeedMultiplier: appState.config.player.holdToSpeedMultiplier,
-                    seekStepSeconds: appState.config.player.seekStepSeconds,
-                    onSingleClick: {
-                        registerPointerActivity()
-                        appState.player.togglePlayPause()
-                    },
-                    onDoubleClick: {
-                        appState.togglePlayerFullscreen()
-                    },
-                    onPointerActivity: {
-                        registerPointerActivity()
-                    },
-                    onEscapeKey: {
-                        appState.exitPlayerFullscreen()
-                    },
-                    onToggleFullscreenKey: {
-                        appState.togglePlayerFullscreen()
-                    },
-                    onPreviousEpisodeKey: {
-                        appState.selectPreviousEpisode()
-                    },
-                    onNextEpisodeKey: {
-                        appState.selectNextEpisode()
-                    }
-                )
+                // Монтируем нативный OpenGL-слой `MPVMetalHostView` ТОЛЬКО когда пользователь реально запустил видео:
+                // до нажатия «Смотреть» на странице нет тяжёлого CAOpenGLLayer и 0 фоновой буферизации!
+                if appState.player.currentStreamURL != nil || appState.isStartingPlayback {
+                    MPVMetalHostView(
+                        engine: appState.player,
+                        holdThresholdMs: appState.config.player.holdThresholdMilliseconds,
+                        holdSpeedMultiplier: appState.config.player.holdToSpeedMultiplier,
+                        seekStepSeconds: appState.config.player.seekStepSeconds,
+                        onSingleClick: {
+                            registerPointerActivity()
+                            if appState.player.currentStreamURL == nil {
+                                appState.startActiveTabPlayback()
+                            } else {
+                                appState.player.togglePlayPause()
+                            }
+                        },
+                        onDoubleClick: {
+                            appState.togglePlayerFullscreen()
+                        },
+                        onPointerActivity: {
+                            registerPointerActivity()
+                        },
+                        onEscapeKey: {
+                            appState.exitPlayerFullscreen()
+                        },
+                        onToggleFullscreenKey: {
+                            appState.togglePlayerFullscreen()
+                        },
+                        onPreviousEpisodeKey: {
+                            appState.selectPreviousEpisode()
+                        },
+                        onNextEpisodeKey: {
+                            appState.selectNextEpisode()
+                        }
+                    )
+                } else {
+                    Color.black
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            registerPointerActivity()
+                            appState.startActiveTabPlayback()
+                        }
+                }
 
                 UnwatchedVideoPreviewOverlay(posterURL: detail.item.posterURL)
 
@@ -1916,7 +1931,7 @@ private struct UnwatchedVideoPreviewOverlay: View {
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                    if player.currentStreamURL == nil {
+                    if appState.isStartingPlayback && player.currentStreamURL == nil {
                         ProgressView()
                             .controlSize(.regular)
                             .tint(.white.opacity(0.85))

@@ -320,6 +320,7 @@ public final class MPVMetalNSView: NSView {
 
     private var mouseHoldTimer: Timer?
     private var mouseHoldWatchdogTimer: Timer?
+    private var pendingSingleClickTimer: Timer?
     private var mouseUpMonitor: Any?
     private var spaceWatchdogTimer: Timer?
     private var windowResignObserver: NSObjectProtocol?
@@ -363,6 +364,7 @@ public final class MPVMetalNSView: NSView {
     deinit {
         mouseHoldTimer?.invalidate()
         mouseHoldWatchdogTimer?.invalidate()
+        pendingSingleClickTimer?.invalidate()
         spaceHoldTimer?.invalidate()
         spaceWatchdogTimer?.invalidate()
         if let mouseUpMonitor { NSEvent.removeMonitor(mouseUpMonitor) }
@@ -403,6 +405,8 @@ public final class MPVMetalNSView: NSView {
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil {
+            pendingSingleClickTimer?.invalidate()
+            pendingSingleClickTimer = nil
             cancelMouseHold()
             cancelSpaceHold()
             glLayer.isAsynchronous = false
@@ -477,6 +481,10 @@ public final class MPVMetalNSView: NSView {
         didStartWindowDrag = false
 
         if event.clickCount == 2 {
+            // Отменяем отложенный одиночный клик, чтобы двойной клик (вход/выход из Fullscreen)
+            // НИКОГДА не ставил видео на паузу и не запускал его сам!
+            pendingSingleClickTimer?.invalidate()
+            pendingSingleClickTimer = nil
             suppressNextMouseUpSingleClick = true
             isLeftMouseDown = false
             cancelMouseHold()
@@ -540,9 +548,15 @@ public final class MPVMetalNSView: NSView {
             suppressNextMouseUpSingleClick = false
             cancelMouseHold()
         } else if clickCount != 2 {
-            // Обрабатываем clickCount == 1, 0 (Tap-to-Click) и >= 3 (быстрые клики пауза/плей),
-            // чтобы ни один одиночный клик тачпада/мыши не пропадал.
-            onSingleClick?()
+            // Ждём 220 мс, чтобы отличить одиночный клик (пауза/плей) от первого клика двойного клика (Fullscreen)
+            pendingSingleClickTimer?.invalidate()
+            let timer = Timer(timeInterval: 0.22, repeats: false) { [weak self] _ in
+                guard let self else { return }
+                self.pendingSingleClickTimer = nil
+                self.onSingleClick?()
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            pendingSingleClickTimer = timer
         }
     }
 

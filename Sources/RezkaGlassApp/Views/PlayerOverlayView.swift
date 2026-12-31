@@ -213,7 +213,11 @@ struct PlayerOverlayView: View {
 
                         Button {
                             onInteraction()
-                            player.togglePlayPause()
+                            if player.currentStreamURL == nil {
+                                appState.startActiveTabPlayback()
+                            } else {
+                                player.togglePlayPause()
+                            }
                         } label: {
                             Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                                 .font(.system(size: 19, weight: .bold))
@@ -1194,18 +1198,31 @@ private func formatPlayerClock(_ seconds: Double) -> String {
 }
 
 private struct PlayerCenterPlayButton: View {
+    @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var player: MPVEngine
     let onInteraction: () -> Void
 
     var body: some View {
         Button {
             onInteraction()
-            player.setPaused(false)
+            if player.currentStreamURL == nil {
+                appState.startActiveTabPlayback()
+            } else {
+                player.setPaused(false)
+            }
         } label: {
             HStack(spacing: 10) {
-                Image(systemName: "play.fill")
-                    .font(.system(size: 20, weight: .bold))
-                Text(player.currentTime > 5 ? "Продолжить просмотр" : "Смотреть")
+                if appState.isStartingPlayback && player.currentStreamURL == nil {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(.white)
+                } else {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 20, weight: .bold))
+                }
+                Text(appState.isStartingPlayback && player.currentStreamURL == nil
+                     ? "Загрузка видео…"
+                     : (player.currentTime > 5 ? "Продолжить просмотр" : "Смотреть"))
                     .font(.system(size: 16, weight: .bold))
             }
             .foregroundStyle(.white)

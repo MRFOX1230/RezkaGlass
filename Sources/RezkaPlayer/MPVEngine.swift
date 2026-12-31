@@ -749,6 +749,9 @@ public final class MPVEngine: ObservableObject {
     ) {
         self.currentStreamURL = url
         self.isAwaitingNewVideoFrame = true
+        if telemetryTimer == nil && mpv != nil {
+            startGovernorTimer()
+        }
         self.activeGLLayer?.setBlankFrame(true)
         if let layer = activeGLLayer, layer.bounds.width > 1, layer.bounds.height > 1 {
             layer.setNeedsDisplay()
@@ -869,6 +872,37 @@ public final class MPVEngine: ObservableObject {
         log("Передача потока во внешний плеер: \(url.absoluteString)")
         setPaused(true)
         NSWorkspace.shared.open(url)
+    }
+
+    /// Полностью останавливает поток и демонтирует фоновую буферизацию/таймеры `libmpv` при простое
+    /// (уход со страницы тайтла или открытие страницы в режиме ожидания клика «Смотреть»),
+    /// сохраняя целевой таймкод и длительность для полосы прогресса.
+    public func stopForIdle(preserveTime: Double = 0, preserveDuration: Double = 0) {
+        if isHoldSpeedActive {
+            endHoldSpeed()
+        }
+        telemetryTimer?.invalidate()
+        telemetryTimer = nil
+        pendingLoad = nil
+        pendingSubtitles = []
+        if mpv != nil {
+            runCommand(["stop"])
+            setPropertyAsync("pause", flag: true)
+        }
+        currentStreamURL = nil
+        isPlaying = false
+        isAwaitingNewVideoFrame = false
+        isBuffering = false
+        lastStreamError = nil
+        lastFailureEvent = nil
+        currentTime = max(0, preserveTime)
+        if preserveDuration > 0 {
+            duration = preserveDuration
+        }
+        throttleState.resetTimePos(currentTime)
+        activeGLLayer?.isAsynchronous = false
+        activeGLLayer?.setDisplayLinkPlaying(false)
+        activeGLLayer?.setBlankFrame(true)
     }
 
     public func togglePlayPause() {
