@@ -453,6 +453,12 @@ public final class AppState: ObservableObject {
                         self.player.setPaused(true)
                     }
                 } else if let session = self.tabManager.tabs.first(where: { $0.id == newTabID }) {
+                    // Снимаем фокус с поля поиска/настроек при открытии вкладки видео, чтобы клавиатура плеера работала сразу
+                    if let win = self.resolveHostWindow(),
+                       let fr = win.firstResponder,
+                       fr is NSTextView || fr is NSTextField {
+                        win.makeFirstResponder(nil)
+                    }
                     if let prevLoaded = self.loadedPlayerTabID,
                        prevLoaded != newTabID,
                        !self.isPiPMode && self.player.isPlaying {

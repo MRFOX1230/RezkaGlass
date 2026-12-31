@@ -321,10 +321,12 @@ public final class MPVMetalNSView: NSView {
     private var mouseHoldTimer: Timer?
     private var mouseHoldWatchdogTimer: Timer?
     private var mouseUpMonitor: Any?
+    private var spaceWatchdogTimer: Timer?
     private var windowResignObserver: NSObjectProtocol?
     private var appResignObserver: NSObjectProtocol?
     private var mouseDownLocation: NSPoint = .zero
     private var mouseDownEvent: NSEvent?
+    private var isLeftMouseDown = false
     private var didStartWindowDrag = false
     private var lastMouseScreenLocation: NSPoint?
     private var isMouseHold2xActive = false
@@ -362,6 +364,7 @@ public final class MPVMetalNSView: NSView {
         mouseHoldTimer?.invalidate()
         mouseHoldWatchdogTimer?.invalidate()
         spaceHoldTimer?.invalidate()
+        spaceWatchdogTimer?.invalidate()
         if let mouseUpMonitor { NSEvent.removeMonitor(mouseUpMonitor) }
         if let keyDownMonitor { NSEvent.removeMonitor(keyDownMonitor) }
         if let keyUpMonitor { NSEvent.removeMonitor(keyUpMonitor) }
@@ -448,23 +451,34 @@ public final class MPVMetalNSView: NSView {
         glLayer.setNeedsDisplay()
     }
 
-    // MARK: - Удержание ЛКМ для 2x (~200 мс)
+    // MARK: - Удержание ЛКМ для 2x (~200 мс) и надёжная обработка мыши/тачпада
+
+    public override var acceptsFirstResponder: Bool {
+        true
+    }
 
     public override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         true
     }
 
     public override func mouseDown(with event: NSEvent) {
-        // НЕ вызываем super.mouseDown(with: event), чтобы родительский NSTableView (SwiftUI List)
-        // не перехватывал клик в свой модальный tracking loop и не проглатывал mouseUp!
+        // Снимаем зависший фокус со скрытых текстовых полей (например, поиска на «Главной»),
+        // чтобы клавиатура (Space/стрелки/F/M) гарантированно работала сразу после клика по видео.
+        if let win = window, win.firstResponder !== self {
+            win.makeFirstResponder(self)
+        }
         onPointerActivity?()
         if isMouseHold2xActive {
             cancelMouseHold()
         }
+        isLeftMouseDown = true
         mouseDownLocation = event.locationInWindow
         mouseDownEvent = event
         didStartWindowDrag = false
+
         if event.clickCount == 2 {
+            suppressNextMouseUpSingleClick = true
+            isLeftMouseDown = false
             cancelMouseHold()
             onDoubleClick?()
             return
@@ -472,9 +486,10 @@ public final class MPVMetalNSView: NSView {
 
         isMouseHold2xActive = false
         suppressNextMouseUpSingleClick = false
+        installMouseUpSafetyMonitor()
         mouseHoldTimer?.invalidate()
         let timer = Timer(timeInterval: holdThresholdSeconds, repeats: false) { [weak self] _ in
-            guard let self else { return }
+            guard let self, self.isLeftMouseDown else { return }
             // Проверяем аппаратное состояние кнопки: если палец уже отпущен с тачпада, НЕ включаем 2x!
             guard (NSEvent.pressedMouseButtons & 1) != 0, self.window != nil else {
                 self.cancelMouseHold()
@@ -482,7 +497,7 @@ public final class MPVMetalNSView: NSView {
             }
             self.isMouseHold2xActive = true
             self.suppressNextMouseUpSingleClick = true
-            self.startMouseHoldReleaseSafety()
+            self.startMouseHoldWatchdog()
             Task { @MainActor in
                 self.engine?.beginHoldSpeed(multiplier: self.holdSpeedMultiplier)
             }
@@ -496,6 +511,7 @@ public final class MPVMetalNSView: NSView {
         let dist = hypot(event.locationInWindow.x - mouseDownLocation.x, event.locationInWindow.y - mouseDownLocation.y)
         if dist > 4 {
             didStartWindowDrag = true
+            isLeftMouseDown = false
             cancelMouseHold()
             let dragEvent = mouseDownEvent ?? event
             mouseDownEvent = nil
@@ -504,9 +520,16 @@ public final class MPVMetalNSView: NSView {
     }
 
     public override func mouseUp(with event: NSEvent) {
+        completeLeftMouseUp(clickCount: event.clickCount)
+    }
+
+    private func completeLeftMouseUp(clickCount: Int) {
+        guard isLeftMouseDown || isMouseHold2xActive || suppressNextMouseUpSingleClick else { return }
+        isLeftMouseDown = false
         mouseHoldTimer?.invalidate()
         mouseHoldTimer = nil
         mouseDownEvent = nil
+        stopMouseHoldReleaseSafety()
 
         if didStartWindowDrag {
             didStartWindowDrag = false
@@ -516,20 +539,38 @@ public final class MPVMetalNSView: NSView {
         if isMouseHold2xActive || suppressNextMouseUpSingleClick {
             suppressNextMouseUpSingleClick = false
             cancelMouseHold()
-        } else if event.clickCount == 1 {
+        } else if clickCount != 2 {
+            // Обрабатываем clickCount == 1, 0 (Tap-to-Click) и >= 3 (быстрые клики пауза/плей),
+            // чтобы ни один одиночный клик тачпада/мыши не пропадал.
             onSingleClick?()
         }
     }
 
-    private func startMouseHoldReleaseSafety() {
-        stopMouseHoldReleaseSafety()
+    private func installMouseUpSafetyMonitor() {
+        if let mouseUpMonitor {
+            NSEvent.removeMonitor(mouseUpMonitor)
+            self.mouseUpMonitor = nil
+        }
         mouseUpMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp, .otherMouseUp, .rightMouseUp]) { [weak self] event in
-            self?.cancelMouseHold()
+            guard let self else { return event }
+            if event.type == .leftMouseUp {
+                // Если mouseUp был перехвачен всплывшим HUD или ScrollView — всё равно корректно завершаем клик/удержание
+                DispatchQueue.main.async { [weak self] in
+                    self?.completeLeftMouseUp(clickCount: event.clickCount)
+                }
+            } else {
+                self.cancelMouseHold()
+            }
             return event
         }
+    }
+
+    private func startMouseHoldWatchdog() {
+        mouseHoldWatchdogTimer?.invalidate()
         let wd = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in
             guard let self else { return }
             if (NSEvent.pressedMouseButtons & 1) == 0 || self.window == nil {
+                self.isLeftMouseDown = false
                 self.cancelMouseHold()
             }
         }
@@ -547,6 +588,7 @@ public final class MPVMetalNSView: NSView {
     }
 
     private func cancelMouseHold() {
+        isLeftMouseDown = false
         mouseHoldTimer?.invalidate()
         mouseHoldTimer = nil
         stopMouseHoldReleaseSafety()
@@ -562,6 +604,8 @@ public final class MPVMetalNSView: NSView {
         isSpaceDown = false
         spaceHoldTimer?.invalidate()
         spaceHoldTimer = nil
+        spaceWatchdogTimer?.invalidate()
+        spaceWatchdogTimer = nil
         if isSpaceHold2xActive {
             isSpaceHold2xActive = false
             Task { @MainActor in
@@ -590,18 +634,54 @@ public final class MPVMetalNSView: NSView {
         }
     }
 
-    // MARK: - Удержание Пробела для 2x (игнорируется в полях ввода)
+    // MARK: - Удержание Пробела для 2x и горячие клавиши (игнорируются только в реально видимых полях ввода)
 
-    private func isTypingInTextField() -> Bool {
-        guard let responder = window?.firstResponder else { return false }
-        return responder is NSTextView || responder is NSTextField
+    private static func isEffectivelyVisible(_ view: NSView) -> Bool {
+        var cur: NSView? = view
+        while let v = cur {
+            if v.isHidden || v.alphaValue <= 0.01 { return false }
+            if let layer = v.layer, layer.isHidden || layer.opacity <= 0.01 { return false }
+            cur = v.superview
+        }
+        return true
+    }
+
+    private func isTypingInVisibleTextField() -> Bool {
+        let activeWin = NSApp.keyWindow ?? window
+        guard let responder = activeWin?.firstResponder else { return false }
+        guard responder is NSTextView || responder is NSTextField else { return false }
+        if let textView = responder as? NSView {
+            // Если поле ввода скрыто под неактивным разделом ZStack (opacity == 0), оно НЕ должно блокировать плеер!
+            return Self.isEffectivelyVisible(textView)
+        }
+        return true
+    }
+
+    private func canHandlePlayerKeyboardShortcuts() -> Bool {
+        guard let win = self.window,
+              !self.isHiddenOrHasHiddenAncestor,
+              Self.isEffectivelyVisible(self),
+              self.bounds.width > 1,
+              !self.isTypingInVisibleTextField() else {
+            return false
+        }
+        if win.isKeyWindow {
+            return true
+        }
+        // Если поверх плеера открыт NSPopover (озвучка/качество/улучшения), keyWindow принадлежит поповеру,
+        // а главное окно остаётся mainWindow — разрешаем Space/стрелки/Esc, но не при открытых модальных sheet-окнах.
+        if win.isMainWindow, let keyWin = NSApp.keyWindow {
+            let className = String(describing: type(of: keyWin))
+            if className.contains("Popover") && win.attachedSheet == nil {
+                return true
+            }
+        }
+        return false
     }
 
     private func installSpacebarMonitors() {
         keyDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.window?.isKeyWindow == true, !self.isTypingInTextField() else { return event }
-            // Only let the currently visible player NSView handle shortcuts so inline + fullscreen don't double-fire
-            guard !self.isHiddenOrHasHiddenAncestor, self.bounds.width > 1 else { return event }
+            guard let self, self.canHandlePlayerKeyboardShortcuts() else { return event }
 
             // Esc (53) exits player fullscreen
             if event.keyCode == 53 {
@@ -672,13 +752,28 @@ public final class MPVMetalNSView: NSView {
             self.isSpaceDown = true
             self.isSpaceHold2xActive = false
             self.spaceHoldTimer?.invalidate()
-            self.spaceHoldTimer = Timer.scheduledTimer(withTimeInterval: self.holdThresholdSeconds, repeats: false) { [weak self] _ in
+            let timer = Timer(timeInterval: self.holdThresholdSeconds, repeats: false) { [weak self] _ in
                 guard let self, self.isSpaceDown else { return }
+                guard CGEventSource.keyState(.combinedSessionState, key: 49), self.window != nil else {
+                    self.cancelSpaceHold()
+                    return
+                }
                 self.isSpaceHold2xActive = true
+                self.spaceWatchdogTimer?.invalidate()
+                let wd = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in
+                    guard let self else { return }
+                    if !CGEventSource.keyState(.combinedSessionState, key: 49) || self.window == nil {
+                        self.cancelSpaceHold()
+                    }
+                }
+                RunLoop.main.add(wd, forMode: .common)
+                self.spaceWatchdogTimer = wd
                 Task { @MainActor in
                     self.engine?.beginHoldSpeed(multiplier: self.holdSpeedMultiplier)
                 }
             }
+            RunLoop.main.add(timer, forMode: .common)
+            self.spaceHoldTimer = timer
             return nil
         }
 
@@ -689,6 +784,8 @@ public final class MPVMetalNSView: NSView {
             self.isSpaceDown = false
             self.spaceHoldTimer?.invalidate()
             self.spaceHoldTimer = nil
+            self.spaceWatchdogTimer?.invalidate()
+            self.spaceWatchdogTimer = nil
 
             if self.isSpaceHold2xActive {
                 self.isSpaceHold2xActive = false
