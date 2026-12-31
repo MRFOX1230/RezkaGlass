@@ -319,7 +319,6 @@ struct MainShellView: View {
 
                             if tabManager.activeTabID != nil {
                                 TitleDetailPlayerView()
-                                    .transition(.opacity)
                             } else {
                                 switch appState.selectedSection {
                                 case .home:
@@ -329,29 +328,21 @@ struct MainShellView: View {
                                         showFilters: true,
                                         isHomeMode: true
                                     )
-                                    .transition(.opacity)
                                 case .updates:
                                     LatestUpdatesView()
-                                        .transition(.opacity)
                                 case .bookmarks:
                                     BookmarksFoldersView()
-                                        .transition(.opacity)
                                 case .history:
                                     WatchHistoryView()
-                                        .transition(.opacity)
                                 case .reactions:
                                     ReactionsView()
-                                        .transition(.opacity)
                                 case .downloads:
                                     DownloadsView()
-                                        .transition(.opacity)
                                 case .settings:
                                     SettingsView()
-                                        .transition(.opacity)
                                 }
                             }
                         }
-                        .animation(.easeOut(duration: 0.20), value: tabManager.activeTabID)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }

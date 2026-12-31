@@ -460,8 +460,11 @@ public enum HDRezkaHTMLParser {
             let end = (i + 1 < blockMatches.count) ? blockMatches[i + 1].range.location : nsHTML.length
             let block = nsHTML.substring(with: NSRange(location: start, length: max(0, end - start)))
 
-            let dateGroup = firstMatch(in: block, pattern: #"b-seriesupdate__block_date[^>]*>(.*?)</div>"#)
+            let rawDateGroup = firstMatch(in: block, pattern: #"b-seriesupdate__block_date[^>]*>(.*?)</div>"#)
                 .map(cleanHTML) ?? "Недавно"
+            let dateGroup = rawDateGroup
+                .replacingOccurrences(of: #"\s*(развернуть|свернуть)\s*$"#, with: "", options: [.regularExpression, .caseInsensitive])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
 
             let nsBlock = block as NSString
             let rowMatches = itemRegex.matches(in: block, range: NSRange(location: 0, length: nsBlock.length))

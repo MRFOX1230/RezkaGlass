@@ -132,42 +132,52 @@ struct LatestUpdatesView: View {
 
     private func updateRow(_ update: SeriesUpdateItem) -> some View {
         HStack(spacing: 14) {
-            Circle()
-                .fill(update.isSeen ? palette.mutedText.opacity(0.4) : Color.orange)
-                .frame(width: 9, height: 9)
+            Button {
+                appState.openUpdateInTab(update)
+            } label: {
+                HStack(spacing: 14) {
+                    Circle()
+                        .fill(update.isSeen ? palette.mutedText.opacity(0.4) : Color.orange)
+                        .frame(width: 9, height: 9)
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text(update.title)
-                        .font(.system(size: 15.5, weight: .semibold))
-                        .foregroundStyle(palette.primaryText)
-                        .lineLimit(1)
-                    if update.isPersonalServerUpdate {
-                        Text("Мои сериалы")
-                            .font(.system(size: 10.5, weight: .bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Color.orange.opacity(0.88), in: Capsule())
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text(update.title)
+                                .font(.system(size: 15.5, weight: .semibold))
+                                .foregroundStyle(palette.primaryText)
+                                .lineLimit(1)
+                            if update.isPersonalServerUpdate {
+                                Text("Мои сериалы")
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.orange.opacity(0.88), in: Capsule())
+                            }
+                        }
+                        HStack(spacing: 10) {
+                            Text("Сезон \(update.seasonNumber) · \(update.episodeLabel)")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(palette.accent)
+                                .lineLimit(1)
+                            if let dub = update.dubbingName {
+                                Text(dub)
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(palette.secondaryText)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 3)
+                                    .background(palette.subtleFill, in: Capsule())
+                            }
+                        }
                     }
+
+                    Spacer(minLength: 12)
                 }
-                HStack(spacing: 10) {
-                    Text("Сезон \(update.seasonNumber) · \(update.episodeLabel)")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(palette.accent)
-                        .lineLimit(1)
-                    if let dub = update.dubbingName {
-                        Text(dub)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(palette.secondaryText)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 3)
-                            .background(palette.subtleFill, in: Capsule())
-                    }
-                }
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-
-            Spacer()
+            .buttonStyle(.plain)
 
             if !update.isSeen {
                 Button("Просмотрено") {
@@ -182,7 +192,6 @@ struct LatestUpdatesView: View {
             .buttonStyle(.borderedProminent)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(palette.isDark ? Color.white.opacity(0.05) : Color.white.opacity(0.82))

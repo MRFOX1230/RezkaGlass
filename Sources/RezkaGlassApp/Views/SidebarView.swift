@@ -243,7 +243,7 @@ struct SidebarView: View {
                 appState.filter.year = nil
                 appState.filter.page = 1
                 if hadSearchOrCategory {
-                    Task { await appState.refreshCatalog() }
+                    appState.switchCatalogPage(force: false)
                 }
             } else if section == .bookmarks {
                 Task { await appState.refreshBookmarkFoldersAndItems(force: false) }
@@ -302,7 +302,7 @@ struct SidebarView: View {
             appState.filter.contentType = type
             appState.filter.page = 1
             tabManager.showCatalogHome()
-            Task { await appState.refreshCatalog() }
+            appState.switchCatalogPage(force: false)
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: icon)

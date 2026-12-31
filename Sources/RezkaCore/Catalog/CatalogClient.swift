@@ -1167,9 +1167,9 @@ public actor CatalogClient {
             throw CatalogClientError.antiBotChallenge(url: request.url ?? config.resolvedBaseURL)
         }
         await requestGate.acquire()
-        // Строго последовательная подача запросов к зеркалу HDRezka с естественной человеческой паузой (480–640 мс),
-        // чтобы гарантированно не создавать лишнюю нагрузку и не вызывать анти-парсинг блокировку (Error 101 / 403).
-        let minSpacing = Double.random(in: 0.48...0.64)
+        // Строго последовательная подача запросов к зеркалу HDRezka (1 одновременно) с мягкой паузой (180–260 мс),
+        // чтобы не создавать всплески нагрузки и при этом сохранять быстрые переходы между страницами.
+        let minSpacing = Double.random(in: 0.18...0.26)
         let elapsed = Date().timeIntervalSince(lastRequestStartedAt)
         if elapsed < minSpacing {
             try? await Task.sleep(nanoseconds: UInt64((minSpacing - elapsed) * 1_000_000_000))

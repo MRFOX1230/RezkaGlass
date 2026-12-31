@@ -167,6 +167,8 @@ public final class AppState: ObservableObject {
     private let mediaKeys = MediaKeyController()
 
     private var detailCache: [String: MediaDetail] = [:]
+    private var catalogPageCache: [String: (items: [MediaItem], hasMore: Bool, cachedAt: Date)] = [:]
+    private var catalogLoadTask: Task<Void, Never>?
     private var streamBundleCache: [String: (bundle: StreamBundle, cachedAt: Date)] = [:]
     private var imdbRecommendationsCache: [String: [IMDbRecommendation]] = [:]
     private var recSeedsDiskCache: [String: CachedSeedRecommendations] = [:]
@@ -2619,7 +2621,33 @@ public final class AppState: ObservableObject {
 
     // MARK: - Каталог, поиск и обновления
 
-    public func refreshCatalog() async {
+    private func catalogCacheKey(filter: CatalogFilter, query: String) -> String {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return "\(filter.contentType?.rawValue ?? "all")|\(filter.genre ?? "")|\(filter.year.map(String.init) ?? "")|\(filter.sort.rawValue)|\(q)"
+    }
+
+    public func switchCatalogPage(force: Bool = false) {
+        catalogLoadTask?.cancel()
+        catalogLoadTask = Task { [weak self] in
+            await self?.refreshCatalog(force: force)
+        }
+    }
+
+    public func refreshCatalog(force: Bool = true) async {
+        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cacheKey = catalogCacheKey(filter: filter, query: query)
+
+        if !force,
+           let cached = catalogPageCache[cacheKey],
+           Date().timeIntervalSince(cached.cachedAt) < 300 {
+            self.catalogItems = cached.items
+            self.hasMoreCatalogPages = cached.hasMore
+            self.currentCatalogPage = 1
+            self.filter.page = 1
+            self.isLoadingCatalog = false
+            return
+        }
+
         isLoadingCatalog = true
         currentCatalogPage = 1
         filter.page = 1
@@ -2628,14 +2656,16 @@ public final class AppState: ObservableObject {
 
         do {
             let pageResult: (items: [MediaItem], hasMore: Bool)
-            if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if query.isEmpty {
                 pageResult = try await catalogClient.fetchCatalogPage(filter: filter)
             } else {
-                pageResult = try await catalogClient.searchPage(query: searchQuery, page: 1)
-                recordSearchHistory(searchQuery)
+                pageResult = try await catalogClient.searchPage(query: query, page: 1)
+                recordSearchHistory(query)
             }
+            guard !Task.isCancelled else { return }
             self.catalogItems = pageResult.items
             self.hasMoreCatalogPages = pageResult.hasMore
+            self.catalogPageCache[cacheKey] = (pageResult.items, pageResult.hasMore, Date())
             self.antiBotChallengeURL = nil
             self.statusBanner = nil
             // Пассивно забираем серверный виджет «Последние обновления сериалов» из HTML главной страницы (0 лишних запросов к HDRezka!)
