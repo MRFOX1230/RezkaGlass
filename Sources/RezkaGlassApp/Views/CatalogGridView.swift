@@ -1,0 +1,944 @@
+import SwiftUI
+import RezkaCore
+
+struct CatalogGridView: View {
+    @Environment(\.themePalette) private var palette
+    @EnvironmentObject private var appState: AppState
+
+    let title: String
+    let items: [MediaItem]
+    let showFilters: Bool
+    let isHomeMode: Bool
+
+    @LocalState private var isSearchFocused: Bool = false
+    @LocalState private var gridColumnCount: Int = 5
+    @LocalState private var recScrollResetToken: Int = 0
+
+    private let years: [Int?] = [nil, 2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Верхняя панель фильтров и поиска
+            HStack(spacing: 12) {
+                Text(title)
+                    .font(.system(size: 24, weight: .bold))
+                    .foregroundStyle(palette.primaryText)
+
+                Spacer()
+
+                if showFilters {
+                    Picker("Сортировка", selection: $appState.filter.sort) {
+                        ForEach(CatalogSort.allCases) { sort in
+                            Text(sort.displayName).tag(sort)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .frame(width: 164)
+                    .onChange(of: appState.filter.sort) { _, _ in
+                        Task { await appState.refreshCatalog() }
+                    }
+
+                    Picker("Жанр", selection: Binding(
+                        get: { appState.filter.genre ?? "" },
+                        set: {
+                            appState.filter.genre = $0.isEmpty ? nil : $0
+                            Task { await appState.refreshCatalog() }
+                        }
+                    )) {
+                        ForEach(GenreOption.allRussian) { genre in
+                            Text(genre.title).tag(genre.slug)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .frame(width: 145)
+
+                    Picker("Год", selection: $appState.filter.year) {
+                        Text("Любой год").tag(Optional<Int>.none)
+                        ForEach(years.compactMap { $0 }, id: \.self) { y in
+                            Text(String(y)).tag(Optional(y))
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .frame(width: 118)
+                    .onChange(of: appState.filter.year) { _, _ in
+                        Task { await appState.refreshCatalog() }
+                    }
+                }
+
+                searchField
+            }
+            .padding(.horizontal, 26)
+            .padding(.vertical, 16)
+
+            if appState.antiBotChallengeURL != nil {
+                antiBotBanner
+                    .padding(.horizontal, 26)
+                    .padding(.bottom, 14)
+            } else if let banner = appState.statusBanner {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text(banner)
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(palette.primaryText)
+                    Spacer()
+                    Button("Повторить") {
+                        Task { await appState.refreshCatalog() }
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
+                .liquidGlass(cornerRadius: 12, material: .hudWindow, tintOpacity: 0.05)
+                .padding(.horizontal, 26)
+                .padding(.bottom, 14)
+            }
+
+            if isSearchFocused && (!appState.searchSuggestions.isEmpty || (appState.searchQuery.isEmpty && !appState.searchHistory.isEmpty)) {
+                searchDropdown
+                    .padding(.horizontal, 26)
+                    .padding(.bottom, 12)
+            }
+
+            // Нативный AppKit-backed List (виртуализированный NSTableView):
+            // 120Hz ProMotion инерция и переиспользование рядов без тормозов SwiftUI ScrollView + LazyVGrid(.adaptive)!
+            let rowChunks = chunkItems(items, columns: gridColumnCount)
+            List {
+                if isHomeMode && appState.searchQuery.isEmpty && appState.filter.contentType == nil {
+                    personalizedRecommendationsShelf
+                        .padding(.bottom, 24)
+                        .frame(height: 492, alignment: .top)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 26, bottom: 0, trailing: 26))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
+
+                if isHomeMode && !appState.continueWatching.isEmpty && appState.searchQuery.isEmpty {
+                    continueWatchingShelf
+                        .padding(.bottom, 24)
+                        .frame(height: 188, alignment: .top)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 26, bottom: 0, trailing: 26))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
+
+                if isHomeMode && !appState.newestItems.isEmpty && appState.searchQuery.isEmpty && appState.filter.contentType == nil {
+                    horizontalShelf(title: "Новинки", items: appState.newestItems)
+                        .padding(.bottom, 28)
+                        .frame(height: 386, alignment: .top)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 26, bottom: 0, trailing: 26))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
+
+                if isHomeMode && !appState.upcomingItems.isEmpty && appState.searchQuery.isEmpty && appState.filter.contentType == nil {
+                    horizontalShelf(title: "Анонсы", items: appState.upcomingItems)
+                        .padding(.bottom, 28)
+                        .frame(height: 386, alignment: .top)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 26, bottom: 0, trailing: 26))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
+
+                if appState.isLoadingCatalog && items.isEmpty {
+                    ForEach(0..<2, id: \.self) { _ in
+                        HStack(spacing: 18) {
+                            ForEach(0..<gridColumnCount, id: \.self) { _ in
+                                Color.gray.opacity(0.14)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 266)
+                                    .cornerRadius(13)
+                            }
+                        }
+                        .listRowInsets(EdgeInsets(top: 8, leading: 26, bottom: 8, trailing: 26))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                    }
+                } else if items.isEmpty && appState.antiBotChallengeURL == nil {
+                    VStack(spacing: 12) {
+                        Image(systemName: "film.stack")
+                            .font(.system(size: 38, weight: .light))
+                            .foregroundStyle(palette.mutedText)
+                        Text("Ничего не найдено")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundStyle(palette.primaryText)
+                        Text("Измените фильтры, поисковый запрос или проверьте зеркало в разделе «Настройки».")
+                            .font(.system(size: 14))
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 80)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                } else if !rowChunks.isEmpty {
+                    if isHomeMode && appState.searchQuery.isEmpty {
+                        Text(appState.filter.contentType == nil ? "Популярное сейчас" : (appState.filter.contentType?.displayName ?? "Каталог"))
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundStyle(palette.primaryText)
+                            .padding(.top, 6)
+                            .padding(.bottom, 10)
+                            .listRowInsets(EdgeInsets(top: 0, leading: 26, bottom: 0, trailing: 26))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                    }
+
+                    let _ = appState.titleReactionsVersion
+                    ForEach(Array(rowChunks.enumerated()), id: \.element.id) { rowIndex, chunk in
+                        HStack(alignment: .top, spacing: 18) {
+                            ForEach(chunk.items) { item in
+                                MediaCardView(
+                                    item: item,
+                                    ratings: appState.ratingsByTitleId[item.id] ?? item.embeddedRatings,
+                                    onOpen: { appState.openInTab(item, activate: true) },
+                                    onOpenNewTab: { appState.openInTab(item, activate: false) },
+                                    palette: palette,
+                                    onQuickPreview: { appState.presentQuickPreview(for: item) },
+                                    bookmarkFolders: appState.bookmarkFolders,
+                                    onAddToFolder: { folder in appState.addCardItemToBookmarkFolder(item, folder: folder) },
+                                    isLiked: appState.isTitleLiked(item),
+                                    isDisliked: appState.isTitleDisliked(item),
+                                    onToggleLike: { appState.toggleLikeForTitle(item) },
+                                    onToggleDislike: { appState.toggleDislikeForTitle(item) },
+                                    fixedPosterHeight: 266
+                                )
+                                .equatable()
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 329)
+                            }
+                            if chunk.items.count < gridColumnCount {
+                                ForEach(0..<(gridColumnCount - chunk.items.count), id: \.self) { _ in
+                                    Color.clear
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 329)
+                                }
+                            }
+                        }
+                        .listRowInsets(EdgeInsets(top: 9, leading: 26, bottom: 9, trailing: 26))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                        .onAppear {
+                            if rowIndex >= max(0, rowChunks.count - 2) && appState.hasMoreCatalogPages && !appState.isLoadingMoreCatalog {
+                                Task { await appState.loadMoreCatalogItems() }
+                            }
+                        }
+                    }
+
+                    if appState.isLoadingMoreCatalog || appState.hasMoreCatalogPages {
+                        HStack(spacing: 10) {
+                            Spacer()
+                            if appState.isLoadingMoreCatalog {
+                                ProgressView().controlSize(.small)
+                                Text("Загрузка следующих тайтлов…")
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(palette.secondaryText)
+                            } else {
+                                Button("Загрузить ещё") {
+                                    Task { await appState.loadMoreCatalogItems() }
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                            Spacer()
+                        }
+                        .frame(height: 52)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 26, bottom: 26, trailing: 26))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+        }
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear {
+                        updateGridColumns(for: geo.size.width)
+                    }
+                    .onChange(of: geo.size.width) { _, newW in
+                        updateGridColumns(for: newW)
+                    }
+            }
+        )
+    }
+
+    private struct CatalogRowChunk: Identifiable {
+        let id: String
+        let items: [MediaItem]
+    }
+
+    private func updateGridColumns(for width: CGFloat) {
+        let available = max(320, width - 52)
+        let computed = max(3, min(7, Int((available + 18) / 192)))
+        if computed != gridColumnCount {
+            gridColumnCount = computed
+        }
+    }
+
+    private func chunkItems(_ source: [MediaItem], columns: Int) -> [CatalogRowChunk] {
+        guard !source.isEmpty, columns > 0 else { return [] }
+        var result: [CatalogRowChunk] = []
+        result.reserveCapacity((source.count + columns - 1) / columns)
+        var idx = 0
+        while idx < source.count {
+            let end = min(idx + columns, source.count)
+            let slice = Array(source[idx..<end])
+            let id = "\(slice[0].id)-\(idx)-\(columns)"
+            result.append(CatalogRowChunk(id: id, items: slice))
+            idx = end
+        }
+        return result
+    }
+
+    // MARK: - Персональные рекомендации (крупная витрина: 10 якорей → 20 рекомендаций)
+
+    private var personalizedRecommendationsShelf: some View {
+        VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 9) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 20, weight: .bold))
+                                .foregroundStyle(palette.accent)
+                            Text("Рекомендации для вас")
+                                .font(.system(size: 26, weight: .bold))
+                                .foregroundStyle(palette.primaryText)
+
+                            if !appState.personalizedRecommendations.isEmpty {
+                                Text("\(appState.personalizedRecommendations.count)")
+                                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                                    .foregroundStyle(palette.accent)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 3)
+                                    .background(palette.accent.opacity(0.14), in: Capsule())
+                            }
+                        }
+
+                        if !appState.personalizedSeedTitles.isEmpty {
+                            Text("Рекомендации составлены на основе \(appState.personalizedSeedTitles.count) тайтлов из вашей истории и оценок")
+                                .font(.system(size: 13.5))
+                                .foregroundStyle(palette.secondaryText)
+                                .lineLimit(1)
+                        } else if appState.isLoadingPersonalizedRecommendations {
+                            Text("Анализируем историю, оценки и подбираем 20 рекомендаций…")
+                                .font(.system(size: 13.5))
+                                .foregroundStyle(palette.accent)
+                        } else {
+                            Text("Популярное и свежие релизы — по мере просмотра лента подстроится под ваш вкус")
+                                .font(.system(size: 13.5))
+                                .foregroundStyle(palette.secondaryText)
+                        }
+                    }
+
+                    Spacer()
+
+                    if appState.needsIMDbVerificationForHome {
+                        Button {
+                            appState.presentIMDbVerification()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "shield.lefthalf.filled")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                Text("Подключить IMDb")
+                                    .font(.system(size: 13, weight: .bold))
+                            }
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 8)
+                            .background(Color(red: 0.96, green: 0.77, blue: 0.09), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Пройти проверку IMDb один раз, чтобы рекомендации загружались не только с AniList, но и с IMDb")
+                    }
+
+                    Button {
+                        recScrollResetToken += 1
+                        appState.refreshPersonalizedRecommendations(force: true)
+                    } label: {
+                        HStack(spacing: 7) {
+                            if appState.isLoadingPersonalizedRecommendations {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                                    .font(.system(size: 13, weight: .semibold))
+                            }
+                            Text(appState.isLoadingPersonalizedRecommendations ? "Подбираем…" : "Обновить рекомендации")
+                                .font(.system(size: 13.5, weight: .semibold))
+                        }
+                        .foregroundStyle(palette.primaryText)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(palette.subtleFill, in: Capsule())
+                        .overlay(Capsule().strokeBorder(palette.border, lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(appState.isLoadingPersonalizedRecommendations)
+                    .help("Выбрать 10 новых якорей из истории и пересобрать 20 рекомендаций")
+                }
+
+                if appState.isLoadingPersonalizedRecommendations && appState.personalizedRecommendations.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 16) {
+                            ForEach(0..<7, id: \.self) { idx in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    RecShimmerCard(width: 192, height: 288, cornerRadius: 16, isDark: palette.isDark, delay: Double(idx) * 0.08)
+                                    RecShimmerCard(width: 156, height: 15, cornerRadius: 5, isDark: palette.isDark, delay: Double(idx) * 0.08)
+                                    RecShimmerCard(width: 112, height: 12, cornerRadius: 4, isDark: palette.isDark, delay: Double(idx) * 0.08)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .transition(.opacity)
+                } else if !appState.personalizedRecommendations.isEmpty {
+                    HorizontalArrowCarousel(arrowVerticalOffset: -30, resetScrollToken: recScrollResetToken) {
+                        LazyHStack(alignment: .top, spacing: 16) {
+                            ForEach(appState.personalizedRecommendations) { rec in
+                                PersonalizedRecommendationCardView(
+                                    rec: rec,
+                                    palette: palette,
+                                    onOpen: {
+                                        let openInBackground = NSEvent.modifierFlags.contains(.command)
+                                        appState.openPersonalizedRecommendation(rec, activate: !openInBackground)
+                                    },
+                                    onDislike: {
+                                        appState.dismissPersonalizedRecommendation(rec)
+                                    },
+                                    onLike: {
+                                        appState.likePersonalizedRecommendation(rec)
+                                    }
+                                )
+                                .equatable()
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .frame(height: 360)
+                    .opacity(appState.isLoadingPersonalizedRecommendations ? 0.55 : 1.0)
+                    .animation(.easeOut(duration: 0.22), value: appState.isLoadingPersonalizedRecommendations)
+                    .onChange(of: appState.isLoadingPersonalizedRecommendations) { wasLoading, isNowLoading in
+                        if wasLoading && !isNowLoading && appState.selectedSection == .home {
+                            recScrollResetToken += 1
+                        }
+                    }
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 16) {
+                            ForEach(0..<7, id: \.self) { idx in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    RecShimmerCard(width: 192, height: 288, cornerRadius: 16, isDark: palette.isDark, delay: Double(idx) * 0.08)
+                                    RecShimmerCard(width: 156, height: 15, cornerRadius: 5, isDark: palette.isDark, delay: Double(idx) * 0.08)
+                                    RecShimmerCard(width: 112, height: 12, cornerRadius: 4, isDark: palette.isDark, delay: Double(idx) * 0.08)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+            .padding(20)
+            .background(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: palette.isDark
+                                ? [Color(red: 0.11, green: 0.13, blue: 0.19).opacity(0.88), Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.72)]
+                                : [Color.white.opacity(0.95), Color(red: 0.94, green: 0.96, blue: 0.99).opacity(0.92)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(palette.border, lineWidth: 0.9)
+            )
+            .animation(.easeOut(duration: 0.25), value: appState.personalizedRecommendations.isEmpty)
+        .task {
+            if appState.personalizedRecommendations.isEmpty && (!appState.serverWatchHistory.isEmpty || !appState.continueWatching.isEmpty || !appState.catalogItems.isEmpty) {
+                appState.refreshPersonalizedRecommendations(force: false)
+            }
+        }
+    }
+
+    // MARK: - Hero Banner
+
+    private func heroBanner(for item: MediaItem) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            GeometryReader { geo in
+                ZStack {
+                    Color(white: 0.08)
+                    PreblurredBackdropView(url: item.posterURL)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                        .opacity(0.50)
+                    LinearGradient(
+                        colors: [
+                            Color.black.opacity(0.86),
+                            Color.black.opacity(0.50),
+                            Color.black.opacity(0.22)
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    LinearGradient(
+                        colors: [Color.clear, Color.black.opacity(0.78)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+                .drawingGroup()
+            }
+
+            HStack(alignment: .bottom, spacing: 26) {
+                VStack(alignment: .leading, spacing: 11) {
+                    HStack(spacing: 10) {
+                        Text("ВЫБОР РЕДАКЦИИ")
+                            .font(.system(size: 11.5, weight: .bold))
+                            .tracking(1.1)
+                            .foregroundStyle(.white.opacity(0.78))
+                        RatingBadgesView(
+                            ratings: appState.ratingsByTitleId[item.id] ?? item.embeddedRatings,
+                            compact: false,
+                            forceDarkBackdrop: true
+                        )
+                    }
+
+                    Text(item.title)
+                        .font(.system(size: 32, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+
+                    HStack(spacing: 8) {
+                        if let year = item.year {
+                            Text(String(year))
+                        }
+                        if let country = item.country {
+                            Text("· \(country)")
+                        }
+                        if !item.genres.isEmpty {
+                            Text("· \(item.genres.prefix(3).joined(separator: ", "))")
+                        }
+                    }
+                    .font(.system(size: 14.5))
+                    .foregroundStyle(.white.opacity(0.80))
+
+                    HStack(spacing: 12) {
+                        Button {
+                            appState.openInTab(item, activate: true)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "play.fill")
+                                Text("Открыть и смотреть")
+                                    .font(.system(size: 14.5, weight: .semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 22)
+                            .padding(.vertical, 11)
+                            .background(Color.white.opacity(0.22), in: Capsule())
+                            .overlay(
+                                Capsule().strokeBorder(Color.white.opacity(0.36), lineWidth: 0.8)
+                            )
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            appState.openInTab(item, activate: false)
+                        } label: {
+                            HStack(spacing: 7) {
+                                Image(systemName: "plus.rectangle.on.rectangle")
+                                Text("В новую вкладку")
+                                    .font(.system(size: 13.5, weight: .medium))
+                            }
+                            .foregroundStyle(.white.opacity(0.90))
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 11)
+                            .background(Color.white.opacity(0.10), in: Capsule())
+                            .overlay(
+                                Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.top, 4)
+                }
+
+                Spacer()
+
+                CachedPosterView(url: item.posterURL, title: item.title, cornerRadius: 12)
+                    .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                    .frame(height: 200)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75)
+                    )
+            }
+            .padding(26)
+        }
+        .frame(height: 256)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(palette.border, lineWidth: 0.8)
+        )
+    }
+
+    // MARK: - Полка «Продолжить просмотр»
+
+    private var continueWatchingShelf: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Продолжить просмотр")
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(palette.primaryText)
+
+            HorizontalArrowCarousel {
+                LazyHStack(spacing: 16) {
+                    ForEach(appState.continueWatching) { record in
+                        Button {
+                            appState.resumeProgress(record, autoPlay: false, enterFullscreen: false)
+                        } label: {
+                            HStack(spacing: 14) {
+                                CachedPosterView(url: record.posterURL, title: record.title, cornerRadius: 9)
+                                    .frame(width: 64, height: 96)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(record.title)
+                                        .font(.system(size: 14.5, weight: .semibold))
+                                        .foregroundStyle(palette.primaryText)
+                                        .lineLimit(1)
+                                    if record.contentType.isEpisodic {
+                                        Text("Сезон \(record.season) · Серия \(record.episode)")
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(palette.secondaryText)
+                                    }
+                                    if let dub = record.dubbingName {
+                                        Text(dub)
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(palette.mutedText)
+                                            .lineLimit(1)
+                                    }
+                                    // Лёгкая Metal-полоска прогресса вместо AppKit NSProgressIndicator (0 тормозов в ScrollView)
+                                    ZStack(alignment: .leading) {
+                                        Capsule()
+                                            .fill(palette.subtleFill)
+                                        Capsule()
+                                            .fill(palette.accent)
+                                            .frame(width: max(4, 145 * min(max(record.progressFraction, 0), 1)))
+                                    }
+                                    .frame(width: 145, height: 4)
+                                }
+                            }
+                            .padding(12)
+                            .frame(width: 256, height: 120, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(palette.isDark ? Color(red: 0.09, green: 0.10, blue: 0.13).opacity(0.88) : Color.white.opacity(0.94))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(palette.border, lineWidth: 0.7)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button("Продолжить просмотр") {
+                                appState.resumeProgress(record)
+                            }
+                            Button("Открыть в фоновой вкладке") {
+                                appState.openInTab(record.toMediaItem(), activate: false)
+                            }
+                            Divider()
+                            Button("Убрать с полки «Продолжить просмотр»", role: .destructive) {
+                                appState.removeLocalContinueWatching(record)
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(height: 124)
+        }
+    }
+
+    private func horizontalShelf(title: String, items: [MediaItem]) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(title)
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(palette.primaryText)
+            HorizontalArrowCarousel(arrowVerticalOffset: -30) {
+                LazyHStack(alignment: .top, spacing: 18) {
+                    let _ = appState.titleReactionsVersion
+                    ForEach(items) { item in
+                        MediaCardView(
+                            item: item,
+                            ratings: appState.ratingsByTitleId[item.id] ?? item.embeddedRatings,
+                            onOpen: { appState.openInTab(item, activate: true) },
+                            onOpenNewTab: { appState.openInTab(item, activate: false) },
+                            palette: palette,
+                            onQuickPreview: { appState.presentQuickPreview(for: item) },
+                            bookmarkFolders: appState.bookmarkFolders,
+                            onAddToFolder: { folder in appState.addCardItemToBookmarkFolder(item, folder: folder) },
+                            isLiked: appState.isTitleLiked(item),
+                            isDisliked: appState.isTitleDisliked(item),
+                            onToggleLike: { appState.toggleLikeForTitle(item) },
+                            onToggleDislike: { appState.toggleDislikeForTitle(item) },
+                            fixedPosterHeight: 252
+                        )
+                        .equatable()
+                        .frame(width: 168)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .frame(height: 318)
+        }
+    }
+
+    // MARK: - Баннер антибота и Поиск
+
+    private var antiBotBanner: some View {
+        HStack(spacing: 16) {
+            Image(systemName: "shield.lefthalf.filled")
+                .font(.system(size: 28))
+                .foregroundStyle(palette.accent)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Требуется проверка безопасности зеркала HDRezka")
+                    .font(.system(size: 15.5, weight: .bold))
+                    .foregroundStyle(palette.primaryText)
+                Text("Зеркало запросило подтверждение («Проверяем, что вы не бот!»). Пройдите проверку прямо во встроенном окне приложения — без перехода во внешний браузер.")
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(palette.secondaryText)
+            }
+            Spacer()
+            Button("Пройти проверку / Войти") {
+                appState.presentWebAuth(forAntiBot: true)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+        }
+        .padding(16)
+        .liquidGlass(cornerRadius: 14, material: .hudWindow, tintOpacity: 0.06)
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 13.5))
+                .foregroundStyle(palette.secondaryText)
+            TextField("Поиск по названию...", text: Binding(
+                get: { appState.searchQuery },
+                set: { appState.scheduleSearch($0) }
+            ), onEditingChanged: { editing in
+                isSearchFocused = editing
+            })
+            .textFieldStyle(.plain)
+            .font(.system(size: 14))
+            .foregroundStyle(palette.primaryText)
+
+            if !appState.searchQuery.isEmpty {
+                Button {
+                    appState.scheduleSearch("")
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(palette.mutedText)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(width: 265)
+        .liquidGlass(cornerRadius: 10, material: .hudWindow, tintOpacity: 0.05)
+    }
+
+    private var searchDropdown: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !appState.searchSuggestions.isEmpty {
+                Text("ПОДСКАЗКИ")
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundStyle(palette.mutedText)
+                ForEach(appState.searchSuggestions) { suggestion in
+                    Button {
+                        isSearchFocused = false
+                        appState.openInTab(suggestion, activate: true)
+                    } label: {
+                        HStack {
+                            Text(suggestion.title)
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(palette.primaryText)
+                            if let year = suggestion.year {
+                                Text("(\(year))")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(palette.secondaryText)
+                            }
+                            Spacer()
+                            RatingBadgesView(ratings: suggestion.embeddedRatings, compact: true)
+                        }
+                        .padding(.vertical, 5)
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else if !appState.searchHistory.isEmpty {
+                HStack {
+                    Text("НЕДАВНИЕ ЗАПРОСЫ")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(palette.mutedText)
+                    Spacer()
+                    Button("Очистить") {
+                        appState.clearSearchHistory()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(palette.accent)
+                }
+                HStack(spacing: 8) {
+                    ForEach(appState.searchHistory.prefix(6), id: \.self) { query in
+                        Button(query) {
+                            isSearchFocused = false
+                            appState.scheduleSearch(query)
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 13))
+                        .foregroundStyle(palette.primaryText)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(palette.subtleFill, in: Capsule())
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .liquidGlass(cornerRadius: 12, material: .hudWindow, tintOpacity: 0.06)
+    }
+}
+
+private struct PersonalizedRecommendationCardView: View, Equatable {
+    let rec: RankedRecommendation
+    let palette: ThemePalette
+    let onOpen: () -> Void
+    let onDislike: () -> Void
+    let onLike: () -> Void
+
+    static func == (lhs: PersonalizedRecommendationCardView, rhs: PersonalizedRecommendationCardView) -> Bool {
+        lhs.rec.id == rhs.rec.id
+            && lhs.rec.posterURL == rhs.rec.posterURL
+            && lhs.rec.ratingText == rhs.rec.ratingText
+            && lhs.rec.reasonText == rhs.rec.reasonText
+            && lhs.rec.sourceBadge == rhs.rec.sourceBadge
+            && lhs.palette.isDark == rhs.palette.isDark
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            ZStack(alignment: .topLeading) {
+                CachedPosterView(url: rec.posterURL, title: rec.title, cornerRadius: 16)
+                    .frame(width: 192, height: 288)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16)
+                            .stroke(palette.border, lineWidth: 0.8)
+                    )
+
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 6) {
+                        Text(rec.sourceBadge)
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                (rec.sourceBadge == "Открытие"
+                                 ? Color.purple.opacity(0.88)
+                                 : (rec.sourceBadge.contains("IMDb")
+                                    ? Color(red: 0.92, green: 0.72, blue: 0.12).opacity(0.92)
+                                    : (rec.sourceBadge.contains("AniList")
+                                       ? Color(red: 0.18, green: 0.56, blue: 0.96).opacity(0.90)
+                                       : Color.black.opacity(0.68)))),
+                                in: Capsule()
+                            )
+
+                        Spacer(minLength: 4)
+
+                        HStack(spacing: 4) {
+                            Button(action: onLike) {
+                                Image(systemName: "hand.thumbsup.fill")
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundStyle(.green)
+                                    .frame(width: 26, height: 26)
+                                    .background(Color.black.opacity(0.72), in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Нравится — учтём в будущих рекомендациях")
+
+                            Button(action: onDislike) {
+                                Image(systemName: "hand.thumbsdown.fill")
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundStyle(.red.opacity(0.92))
+                                    .frame(width: 26, height: 26)
+                                    .background(Color.black.opacity(0.72), in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Не интересно — скроем навсегда и понизим похожие")
+                        }
+                    }
+
+                    Spacer()
+
+                    if let ratingText = rec.ratingText {
+                        Text(ratingText)
+                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.black.opacity(0.74), in: Capsule())
+                    }
+                }
+                .padding(9)
+            }
+            .frame(width: 192, height: 288)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(rec.title)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(palette.primaryText)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+
+                Text(rec.reasonText)
+                    .font(.system(size: 12))
+                    .foregroundStyle(rec.matchCount >= 2 ? palette.accent : palette.mutedText)
+                    .lineLimit(1)
+            }
+            .frame(width: 192, height: 58, alignment: .topLeading)
+        }
+        .frame(width: 192)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            onOpen()
+        }
+    }
+}
+
+/// Лёгкий анимированный скелетон карточки рекомендаций — мягкий перелив в стиле Apple TV+,
+/// строго обрезанный по контуру самой карточки.
+private struct RecShimmerCard: View {
+    let width: CGFloat
+    let height: CGFloat
+    let cornerRadius: CGFloat
+    let isDark: Bool
+    let delay: Double
+
+    @LocalState private var isGlowing: Bool = false
+
+    var body: some View {
+        let baseColor = isDark ? Color.white.opacity(0.065) : Color.black.opacity(0.055)
+        let glowColor = isDark ? Color.white.opacity(0.145) : Color.black.opacity(0.12)
+
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(isGlowing ? glowColor : baseColor)
+            .frame(width: width, height: height)
+            .onAppear {
+                withAnimation(.easeInOut(duration: 0.95).delay(delay).repeatForever(autoreverses: true)) {
+                    isGlowing = true
+                }
+            }
+    }
+}

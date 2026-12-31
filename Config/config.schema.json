@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rezkaglass.local/schemas/config.schema.json",
+  "title": "RezkaGlass Configuration Schema",
+  "description": "Mirror, network proxy/headers, ratings providers, playback, and Apple Silicon performance governor settings for RezkaGlass.",
+  "type": "object",
+  "properties": {
+    "mirror": {
+      "type": "object",
+      "description": "HDRezka mirror and network settings.",
+      "properties": {
+        "baseURL": {
+          "type": "string",
+          "format": "uri",
+          "default": "https://rezka.ag",
+          "description": "Active HDRezka mirror URL."
+        },
+        "fallbackMirrors": {
+          "type": "array",
+          "items": { "type": "string", "format": "uri" },
+          "default": ["https://hdrezka.ag", "https://hdrezka.co", "https://rezka-ua.tv"]
+        },
+        "customHeaders": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "default": {
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
+          }
+        },
+        "proxy": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean", "default": false },
+            "type": { "type": "string", "enum": ["http", "https", "socks5"], "default": "socks5" },
+            "host": { "type": "string", "default": "127.0.0.1" },
+            "port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 1080 }
+          },
+          "required": ["enabled"]
+        },
+        "requestTimeoutSeconds": {
+          "type": "number",
+          "minimum": 3,
+          "maximum": 60,
+          "default": 15
+        }
+      },
+      "required": ["baseURL"]
+    },
+    "ratings": {
+      "type": "object",
+      "description": "Kinopoisk and IMDb rating lookup and local SQLite cache settings.",
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "cacheTTLHours": { "type": "integer", "minimum": 1, "maximum": 720, "default": 168 },
+        "kinopoiskUnofficialAPIKey": {
+          "type": "string",
+          "description": "Optional API key for kinopoiskapiunofficial.tech (falls back to HDRezka embedded ratings & OMDb)."
+        },
+        "omdbAPIKey": {
+          "type": "string",
+          "description": "Optional API key for OMDb IMDb lookup."
+        },
+        "maxConcurrentRequests": { "type": "integer", "minimum": 1, "maximum": 8, "default": 3 }
+      }
+    },
+    "player": {
+      "type": "object",
+      "description": "Single-instance libmpv playback settings.",
+      "properties": {
+        "preferredQuality": {
+          "type": "string",
+          "enum": ["auto", "2160p", "1080p Ultra", "1080p", "720p", "480p", "360p"],
+          "default": "1080p"
+        },
+        "holdToSpeedMultiplier": {
+          "type": "number",
+          "minimum": 1.5,
+          "maximum": 3.0,
+          "default": 2.0
+        },
+        "holdThresholdMilliseconds": {
+          "type": "integer",
+          "minimum": 120,
+          "maximum": 350,
+          "default": 200
+        },
+        "volumeBoostMaxPercent": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 200,
+          "default": 150
+        },
+        "hardwareDecoding": {
+          "type": "string",
+          "enum": ["videotoolbox", "videotoolbox-copy", "auto-safe", "no"],
+          "default": "videotoolbox"
+        },
+        "videoOutput": {
+          "type": "string",
+          "enum": ["gpu-next", "gpu"],
+          "default": "gpu-next"
+        },
+        "customLibMPVPath": {
+          "type": "string",
+          "description": "Optional override path to libmpv.dylib (defaults to Homebrew arm64/x86_64 search paths)."
+        }
+      }
+    },
+    "enhancements": {
+      "type": "object",
+      "description": "Video Enhancement Rack & Apple Silicon Adaptive Governor settings.",
+      "properties": {
+        "defaultPresetsByContentType": {
+          "type": "object",
+          "properties": {
+            "movie": { "type": "string", "enum": ["off", "simple2x", "anime4kFast", "anime4kModeA", "anime4kModeAA"], "default": "simple2x" },
+            "series": { "type": "string", "enum": ["off", "simple2x", "anime4kFast", "anime4kModeA", "anime4kModeAA"], "default": "simple2x" },
+            "anime": { "type": "string", "enum": ["off", "simple2x", "anime4kFast", "anime4kModeA", "anime4kModeAA"], "default": "anime4kFast" },
+            "cartoon": { "type": "string", "enum": ["off", "simple2x", "anime4kFast", "anime4kModeA", "anime4kModeAA"], "default": "anime4kFast" }
+          }
+        },
+        "frameInterpolation": {
+          "type": "string",
+          "enum": ["off", "oversample", "mitchell"],
+          "default": "off"
+        },
+        "experimentalVapourSynth": {
+          "type": "boolean",
+          "default": false
+        },
+        "governorEnabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "maxDroppedFramesPerWindow": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 60,
+          "default": 8
+        }
+      }
+    }
+  },
+  "required": ["mirror"]
+}

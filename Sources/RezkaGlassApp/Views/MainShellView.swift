@@ -1,0 +1,442 @@
+import SwiftUI
+import AppKit
+import RezkaCore
+import RezkaPlayer
+
+/// Привязывает главное `NSWindow` к `AppState`, разрешает нативный macOS Fullscreen (`.fullScreenPrimary`)
+/// и синхронизирует системный полноэкранный режим с полноэкранным режимом видеоплеера.
+private struct WindowFullscreenBridge: NSViewRepresentable {
+    let appState: AppState
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(appState: appState)
+    }
+
+    func makeNSView(context: Context) -> BridgeView {
+        let view = BridgeView()
+        view.onWindowAttached = { window in
+            context.coordinator.attach(to: window)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: BridgeView, context: Context) {
+        if let window = nsView.window {
+            context.coordinator.attach(to: window)
+        }
+    }
+
+    final class BridgeView: NSView {
+        var onWindowAttached: ((NSWindow) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window {
+                onWindowAttached?(window)
+            }
+        }
+    }
+
+    final class Coordinator: NSObject {
+        let appState: AppState
+        private weak var observedWindow: NSWindow?
+
+        init(appState: AppState) {
+            self.appState = appState
+        }
+
+        deinit {
+            NotificationCenter.default.removeObserver(self)
+        }
+
+        func attach(to window: NSWindow) {
+            guard observedWindow !== window else { return }
+            NotificationCenter.default.removeObserver(self)
+            observedWindow = window
+            window.collectionBehavior.insert([.fullScreenPrimary, .managed])
+            window.isReleasedWhenClosed = false
+
+            // Перехватываем клик по красному крестику (×): скрываем окно в фоне вместо уничтожения,
+            // чтобы повторный клик по иконке в Dock мгновенно возвращал окно на экран.
+            if let closeButton = window.standardWindowButton(.closeButton) {
+                closeButton.target = self
+                closeButton.action = #selector(handleCloseButton(_:))
+            }
+
+            Task { @MainActor in
+                appState.mainHostWindow = window
+                RezkaAppDelegate.shared?.mainWindow = window
+            }
+
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(didEnterFullScreen(_:)),
+                name: NSWindow.didEnterFullScreenNotification,
+                object: window
+            )
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(didExitFullScreen(_:)),
+                name: NSWindow.didExitFullScreenNotification,
+                object: window
+            )
+        }
+
+        @objc private func handleCloseButton(_ sender: Any?) {
+            guard let window = observedWindow else { return }
+            Task { @MainActor in
+                if !appState.isPiPMode {
+                    appState.player.setPaused(true)
+                }
+                if window.styleMask.contains(.fullScreen) {
+                    window.toggleFullScreen(nil)
+                }
+                window.orderOut(nil)
+            }
+        }
+
+        @objc private func didEnterFullScreen(_ note: Notification) {
+            Task { @MainActor in
+                appState.handleWindowDidEnterSystemFullscreen()
+            }
+        }
+
+        @objc private func didExitFullScreen(_ note: Notification) {
+            Task { @MainActor in
+                appState.handleWindowDidExitSystemFullscreen()
+            }
+        }
+    }
+}
+
+/// Полноэкранный контейнер видеоплеера на 100% экрана без сайдбара и вкладок.
+private struct FullscreenPlayerContainerView: View {
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var tabManager: TabManager
+
+    @LocalState private var showStatsOverlay = false
+    @LocalState private var isHUDVisible = true
+    @LocalState private var isHoldSpeedHidden = false
+    @LocalState private var lastObservedPlaying: Bool? = nil
+    @LocalState private var hideHUDTask: Task<Void, Never>?
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            MPVMetalHostView(
+                engine: appState.player,
+                holdThresholdMs: appState.config.player.holdThresholdMilliseconds,
+                holdSpeedMultiplier: appState.config.player.holdToSpeedMultiplier,
+                seekStepSeconds: appState.config.player.seekStepSeconds,
+                onSingleClick: {
+                    registerPointerActivity()
+                    appState.player.togglePlayPause()
+                },
+                onDoubleClick: {
+                    appState.exitPlayerFullscreen()
+                },
+                onPointerActivity: {
+                    registerPointerActivity()
+                },
+                onEscapeKey: {
+                    appState.exitPlayerFullscreen()
+                },
+                onToggleFullscreenKey: {
+                    appState.togglePlayerFullscreen()
+                },
+                onPreviousEpisodeKey: {
+                    appState.selectPreviousEpisode()
+                },
+                onNextEpisodeKey: {
+                    appState.selectNextEpisode()
+                }
+            )
+            .ignoresSafeArea()
+
+            // Верхняя плавающая шапка тайтла (постер + название + сезон/серия) и кнопка возврата из полного экрана
+            if isHUDVisible && !isHoldSpeedHidden {
+                VStack {
+                    HStack(alignment: .top) {
+                        if let detail = appState.activeDetail {
+                            let activeTab = tabManager.activeTab
+                            HStack(spacing: 11) {
+                                CachedPosterView(
+                                    url: detail.item.posterURL ?? activeTab?.posterURL,
+                                    title: "",
+                                    cornerRadius: 6
+                                )
+                                .frame(width: 30, height: 44)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.6)
+                                )
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(detail.item.title)
+                                        .font(.system(size: 15.5, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+
+                                    if (!detail.seasons.isEmpty || detail.isSeriesPlayer), let tab = activeTab {
+                                        Text("Сезон \(tab.season) · Серия \(tab.episode)")
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                            .foregroundStyle(.white.opacity(0.75))
+                                            .lineLimit(1)
+                                    } else if let year = detail.item.year {
+                                        Text(String(year))
+                                            .font(.system(size: 12.5, weight: .medium))
+                                            .foregroundStyle(.white.opacity(0.72))
+                                            .lineLimit(1)
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .liquidGlass(cornerRadius: 13, material: .hudWindow, tintOpacity: 0.12, forceDarkCinema: true)
+                        }
+                        Spacer()
+                        Button {
+                            appState.exitPlayerFullscreen()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                Text("Выйти из полного экрана (Esc)")
+                                    .font(.system(size: 13, weight: .semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .liquidGlass(cornerRadius: 12, material: .hudWindow, tintOpacity: 0.14, forceDarkCinema: true)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 22)
+                    .padding(.top, 20)
+                    Spacer()
+                }
+                .transition(.opacity)
+            }
+
+            if let detail = appState.activeDetail {
+                PlayerOverlayView(
+                    detail: detail,
+                    isHUDVisible: isHUDVisible,
+                    showStatsOverlay: $showStatsOverlay,
+                    isPiPMode: Binding(
+                        get: { appState.isPiPMode },
+                        set: { appState.setPiPMode($0) }
+                    ),
+                    onInteraction: { registerPointerActivity() }
+                )
+            }
+        }
+        .onAppear { registerPointerActivity() }
+        .onDisappear {
+            hideHUDTask?.cancel()
+            NSCursor.setHiddenUntilMouseMoves(false)
+        }
+        .onReceive(appState.player.$isPlaying) { playing in
+            guard lastObservedPlaying != playing else { return }
+            lastObservedPlaying = playing
+            if playing {
+                registerPointerActivity()
+            } else {
+                hideHUDTask?.cancel()
+                isHUDVisible = true
+                NSCursor.setHiddenUntilMouseMoves(false)
+            }
+        }
+        .onReceive(appState.player.$isHoldSpeedActive) { holding in
+            guard isHoldSpeedHidden != holding else { return }
+            withAnimation(.easeOut(duration: 0.16)) {
+                isHoldSpeedHidden = holding
+            }
+        }
+    }
+
+    private func registerPointerActivity() {
+        isHUDVisible = true
+        NSCursor.setHiddenUntilMouseMoves(false)
+        hideHUDTask?.cancel()
+        hideHUDTask = Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled else { return }
+            let hasOpenPopover = NSApp.windows.contains {
+                $0.isVisible && String(describing: type(of: $0)).contains("Popover")
+            }
+            if appState.player.isPlaying && !hasOpenPopover {
+                isHUDVisible = false
+                NSCursor.setHiddenUntilMouseMoves(true)
+            }
+        }
+    }
+}
+
+struct MainShellView: View {
+    @Environment(\.colorScheme) private var systemColorScheme
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var tabManager: TabManager
+
+    private var activePalette: ThemePalette {
+        switch appState.config.appearance.themeMode {
+        case .darkGlass:
+            return ThemePalette(isDark: true)
+        case .lightClean:
+            return ThemePalette(isDark: false)
+        case .system:
+            return ThemePalette(isDark: appState.isSystemDarkMode)
+        }
+    }
+
+    var body: some View {
+        let palette = activePalette
+        ZStack {
+            WindowFullscreenBridge(appState: appState)
+                .frame(width: 0, height: 0)
+
+            if !appState.hasCheckedInitialAuth {
+                (palette.isDark
+                    ? Color(red: 0.055, green: 0.06, blue: 0.075)
+                    : Color(red: 0.955, green: 0.962, blue: 0.976))
+                    .ignoresSafeArea()
+            } else if !appState.isAuthenticated || appState.showFirstLaunchAuth {
+                FirstLaunchAuthView()
+            } else {
+                // Основной интерфейс всегда остаётся в иерархии (не уничтожается при входе в полноэкранный плеер),
+                // благодаря чему при выходе из Fullscreen позиция прокрутки на странице тайтла сохраняется до пикселя.
+                VStack(spacing: 0) {
+                    TabStripView()
+
+                    HStack(spacing: 0) {
+                        SidebarView()
+
+                        ZStack {
+                            (palette.isDark
+                                ? Color(red: 0.055, green: 0.06, blue: 0.075)
+                                : Color(red: 0.955, green: 0.962, blue: 0.976))
+                                .ignoresSafeArea()
+
+                            if tabManager.activeTabID != nil {
+                                TitleDetailPlayerView()
+                                    .transition(.opacity)
+                            } else {
+                                switch appState.selectedSection {
+                                case .home:
+                                    CatalogGridView(
+                                        title: appState.filter.contentType?.displayName ?? "Главная",
+                                        items: appState.catalogItems,
+                                        showFilters: true,
+                                        isHomeMode: true
+                                    )
+                                    .transition(.opacity)
+                                case .updates:
+                                    LatestUpdatesView()
+                                        .transition(.opacity)
+                                case .bookmarks:
+                                    BookmarksFoldersView()
+                                        .transition(.opacity)
+                                case .history:
+                                    WatchHistoryView()
+                                        .transition(.opacity)
+                                case .reactions:
+                                    ReactionsView()
+                                        .transition(.opacity)
+                                case .downloads:
+                                    DownloadsView()
+                                        .transition(.opacity)
+                                case .settings:
+                                    SettingsView()
+                                        .transition(.opacity)
+                                }
+                            }
+                        }
+                        .animation(.easeOut(duration: 0.20), value: tabManager.activeTabID)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .allowsHitTesting(!appState.isPlayerFullscreen)
+
+                if appState.isPlayerFullscreen && tabManager.activeTabID != nil {
+                    FullscreenPlayerContainerView()
+                        .transition(.opacity)
+                        .zIndex(20)
+                }
+            }
+        }
+        .environment(\.themePalette, palette)
+        .ignoresSafeArea(edges: .top)
+        .sheet(isPresented: $appState.showWebAuthSheet) {
+            WebAuthChallengeSheet(
+                targetURL: appState.antiBotChallengeURL ?? appState.config.mirror.resolvedBaseURL,
+                mirrorHost: appState.config.mirror.currentScope.mirrorHost,
+                modeTitle: appState.webAuthModeTitle,
+                startAtLogin: appState.webAuthStartAtLogin,
+                onSessionCaptured: { cookieHeader, userAgent, resolvedMirrorURL, closeSheet in
+                    appState.handleCapturedWebSession(
+                        cookieHeader: cookieHeader,
+                        userAgent: userAgent,
+                        resolvedMirrorURL: resolvedMirrorURL,
+                        closeSheet: closeSheet
+                    )
+                },
+                onCancel: {
+                    appState.showWebAuthSheet = false
+                }
+            )
+            .environment(\.themePalette, palette)
+        }
+        .sheet(isPresented: $appState.showIMDbAuthSheet) {
+            WebAuthChallengeSheet(
+                targetURL: appState.imdbVerificationURL ?? URL(string: "https://www.imdb.com/")!,
+                mirrorHost: "imdb.com",
+                modeTitle: "Проверка безопасности IMDb",
+                startAtLogin: false,
+                onSessionCaptured: { cookieHeader, userAgent, _, closeSheet in
+                    appState.handleCapturedIMDbSession(
+                        cookieHeader: cookieHeader,
+                        userAgent: userAgent,
+                        closeSheet: closeSheet
+                    )
+                },
+                onCancel: {
+                    appState.showIMDbAuthSheet = false
+                }
+            )
+            .environment(\.themePalette, palette)
+        }
+        .sheet(isPresented: $appState.showTrailerSheet) {
+            if let trailerURL = appState.activeTrailerURL {
+                InAppTrailerSheet(
+                    title: appState.activeTrailerTitle,
+                    trailerURL: trailerURL,
+                    onClose: { appState.showTrailerSheet = false }
+                )
+                .environment(\.themePalette, palette)
+            }
+        }
+        .sheet(item: $appState.quickPreviewItem) { previewItem in
+            QuickPreviewSheet(
+                item: previewItem,
+                info: appState.quickPreviewInfo,
+                isLoading: appState.isLoadingQuickPreview,
+                onOpen: {
+                    appState.quickPreviewItem = nil
+                    appState.openInTab(previewItem, activate: true)
+                },
+                onOpenNewTab: {
+                    appState.quickPreviewItem = nil
+                    appState.openInTab(previewItem, activate: false)
+                },
+                onClose: {
+                    appState.quickPreviewItem = nil
+                }
+            )
+            .environment(\.themePalette, palette)
+        }
+        .sheet(isPresented: $appState.showShortcutsHelpSheet) {
+            ShortcutsHelpSheet(onClose: { appState.showShortcutsHelpSheet = false })
+                .environment(\.themePalette, palette)
+        }
+    }
+}

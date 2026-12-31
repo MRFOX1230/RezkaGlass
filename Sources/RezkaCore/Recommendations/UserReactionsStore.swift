@@ -1,0 +1,109 @@
+import Foundation
+
+/// Сохранённый тайтл с реакцией пользователя (лайк / дизлайк), независимый от пересборки `.app` и `UserDefaults`.
+public struct StoredReactionTitle: Identifiable, Codable, Hashable, Sendable {
+    public let id: String
+    public let normalizedKey: String
+    public let title: String
+    public let year: Int?
+    public let posterURL: URL?
+    public let genres: [String]
+    public let rezkaItem: MediaItem?
+    public let imdbItem: IMDbRecommendation?
+    public let updatedAt: Date
+
+    public init(
+        id: String,
+        normalizedKey: String,
+        title: String,
+        year: Int? = nil,
+        posterURL: URL? = nil,
+        genres: [String] = [],
+        rezkaItem: MediaItem? = nil,
+        imdbItem: IMDbRecommendation? = nil,
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.normalizedKey = normalizedKey
+        self.title = title
+        self.year = year
+        self.posterURL = posterURL
+        self.genres = genres
+        self.rezkaItem = rezkaItem
+        self.imdbItem = imdbItem
+        self.updatedAt = updatedAt
+    }
+
+    public static func from(mediaItem: MediaItem) -> StoredReactionTitle {
+        StoredReactionTitle(
+            id: "rezka-\(mediaItem.id)",
+            normalizedKey: RecommendationEngine.normalizeTitle(mediaItem.title),
+            title: mediaItem.title,
+            year: mediaItem.year,
+            posterURL: mediaItem.posterURL,
+            genres: mediaItem.genres,
+            rezkaItem: mediaItem,
+            imdbItem: nil
+        )
+    }
+
+    public static func from(recommendation rec: RankedRecommendation) -> StoredReactionTitle {
+        StoredReactionTitle(
+            id: rec.rezkaItem.map { "rezka-\($0.id)" } ?? rec.id,
+            normalizedKey: rec.normalizedKey,
+            title: rec.title,
+            year: rec.year,
+            posterURL: rec.posterURL,
+            genres: rec.rezkaItem?.genres ?? [],
+            rezkaItem: rec.rezkaItem,
+            imdbItem: rec.imdbItem
+        )
+    }
+}
+
+public struct UserReactionsSnapshot: Codable, Sendable {
+    public var likedItems: [StoredReactionTitle]
+    public var dislikedItems: [StoredReactionTitle]
+    public var likedKeys: [String]
+    public var dislikedKeys: [String]
+    public var userVotedScores: [String: Int]
+    public var dislikedGenreCounts: [String: Int]
+
+    public init(
+        likedItems: [StoredReactionTitle] = [],
+        dislikedItems: [StoredReactionTitle] = [],
+        likedKeys: [String] = [],
+        dislikedKeys: [String] = [],
+        userVotedScores: [String: Int] = [:],
+        dislikedGenreCounts: [String: Int] = [:]
+    ) {
+        self.likedItems = likedItems
+        self.dislikedItems = dislikedItems
+        self.likedKeys = likedKeys
+        self.dislikedKeys = dislikedKeys
+        self.userVotedScores = userVotedScores
+        self.dislikedGenreCounts = dislikedGenreCounts
+    }
+}
+
+/// Атомарное файловое хранилище реакций (лайки, дизлайки, личные оценки 1–10) в `~/Library/Application Support/RezkaGlass/reactions.json`.
+/// Гарантирует 100% сохранность при пересборке `.app`, переподписи и принудительном завершении (`pkill`).
+public enum UserReactionsStore {
+    public static var fileURL: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        let dir = appSupport.appendingPathComponent("RezkaGlass", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("reactions.json")
+    }
+
+    public static func load() -> UserReactionsSnapshot? {
+        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+        return try? JSONDecoder().decode(UserReactionsSnapshot.self, from: data)
+    }
+
+    public static func save(_ snapshot: UserReactionsSnapshot) {
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        try? data.write(to: fileURL, options: .atomic)
+    }
+}

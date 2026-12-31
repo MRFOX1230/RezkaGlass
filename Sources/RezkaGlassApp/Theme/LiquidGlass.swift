@@ -1,0 +1,722 @@
+import SwiftUI
+import AppKit
+import RezkaCore
+
+/// Нативный SwiftUI `DynamicProperty` поверх `SwiftUI.State<Value>` для сборки через CommandLineTools.
+@propertyWrapper
+public struct LocalState<Value>: DynamicProperty {
+    private var storage: State<Value>
+
+    public init(wrappedValue: Value) {
+        self.storage = State(initialValue: wrappedValue)
+    }
+
+    public var wrappedValue: Value {
+        get { storage.wrappedValue }
+        nonmutating set { storage.wrappedValue = newValue }
+    }
+
+    public var projectedValue: Binding<Value> {
+        storage.projectedValue
+    }
+}
+
+/// Семантическая палитра оформления: Тёмная (Liquid Glass) и Светлая (чистый браузерный референс).
+public struct ThemePalette: Sendable {
+    public let isDark: Bool
+
+    public init(isDark: Bool) {
+        self.isDark = isDark
+    }
+
+    public var primaryText: Color {
+        isDark ? .white : Color(red: 0.10, green: 0.12, blue: 0.16)
+    }
+
+    public var secondaryText: Color {
+        isDark ? Color.white.opacity(0.74) : Color(red: 0.30, green: 0.34, blue: 0.42)
+    }
+
+    public var mutedText: Color {
+        isDark ? Color.white.opacity(0.52) : Color(red: 0.46, green: 0.50, blue: 0.58)
+    }
+
+    public var accent: Color {
+        isDark ? Color(red: 0.28, green: 0.76, blue: 1.0) : Color(red: 0.07, green: 0.43, blue: 0.86)
+    }
+
+    public var windowOverlay: Color {
+        isDark ? Color.black.opacity(0.42) : Color(red: 0.955, green: 0.962, blue: 0.976).opacity(0.94)
+    }
+
+    public var sidebarOverlay: Color {
+        isDark ? Color.black.opacity(0.38) : Color(red: 0.925, green: 0.935, blue: 0.955).opacity(0.92)
+    }
+
+    public var tabBarOverlay: Color {
+        isDark ? Color.black.opacity(0.34) : Color(red: 0.91, green: 0.92, blue: 0.945).opacity(0.95)
+    }
+
+    public var subtleFill: Color {
+        isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.055)
+    }
+
+    public var selectedFill: Color {
+        isDark ? Color.white.opacity(0.17) : Color(red: 0.07, green: 0.43, blue: 0.86).opacity(0.14)
+    }
+
+    public var border: Color {
+        isDark ? Color.white.opacity(0.13) : Color.black.opacity(0.10)
+    }
+
+    public var divider: Color {
+        isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.09)
+    }
+}
+
+private struct ThemePaletteKey: EnvironmentKey {
+    static let defaultValue = ThemePalette(isDark: true)
+}
+
+public extension EnvironmentValues {
+    var themePalette: ThemePalette {
+        get { self[ThemePaletteKey.self] }
+        set { self[ThemePaletteKey.self] = newValue }
+    }
+}
+
+/// Нативный мост `NSVisualEffectView`.
+public struct VisualEffectBlur: NSViewRepresentable {
+    public var material: NSVisualEffectView.Material
+    public var blendingMode: NSVisualEffectView.BlendingMode
+    public var state: NSVisualEffectView.State
+
+    public init(
+        material: NSVisualEffectView.Material = .hudWindow,
+        blendingMode: NSVisualEffectView.BlendingMode = .behindWindow,
+        state: NSVisualEffectView.State = .active
+    ) {
+        self.material = material
+        self.blendingMode = blendingMode
+        self.state = state
+    }
+
+    public func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = state
+        return view
+    }
+
+    public func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
+        nsView.blendingMode = blendingMode
+        nsView.state = state
+    }
+}
+
+/// Адаптивная поверхность: в тёмной теме — обсидиановый Liquid Glass с бликом,
+/// в светлой теме — чистая белая/матовая карточка с аккуратной границей и мягкой тенью.
+public struct LiquidGlassSurface: ViewModifier {
+    @Environment(\.themePalette) private var palette
+    public var cornerRadius: CGFloat
+    public var material: NSVisualEffectView.Material
+    public var tintOpacity: Double
+    public var forceDarkCinema: Bool
+
+    public init(
+        cornerRadius: CGFloat = 14,
+        material: NSVisualEffectView.Material = .hudWindow,
+        tintOpacity: Double = 0.05,
+        forceDarkCinema: Bool = false
+    ) {
+        self.cornerRadius = cornerRadius
+        self.material = material
+        self.tintOpacity = tintOpacity
+        self.forceDarkCinema = forceDarkCinema
+    }
+
+    public func body(content: Content) -> some View {
+        let useDark = forceDarkCinema || palette.isDark
+        content
+            .background(
+                ZStack {
+                    if useDark {
+                        // Настоящий `NSVisualEffectView` только для плавающих HUD/оверлеев поверх видео;
+                        // для обычных карточек внутри ScrollView используем лёгкую полупрозрачную подложку
+                        // (экономит десятки живых AppKit-слоёв и нагрузку на WindowServer при скролле).
+                        if forceDarkCinema {
+                            VisualEffectBlur(material: material, blendingMode: .withinWindow)
+                            Color.black.opacity(0.36)
+                        } else {
+                            Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.78)
+                        }
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(tintOpacity * 1.6),
+                                Color.white.opacity(tintOpacity * 0.25),
+                                Color.clear
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    } else {
+                        Color.white.opacity(0.92)
+                    }
+                }
+            )
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(
+                        useDark
+                            ? LinearGradient(
+                                colors: [
+                                    Color.white.opacity(0.20),
+                                    Color.white.opacity(0.08),
+                                    Color.white.opacity(0.10)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            : LinearGradient(
+                                colors: [
+                                    Color.black.opacity(0.09),
+                                    Color.black.opacity(0.11)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                        lineWidth: useDark ? 0.6 : 0.8
+                    )
+            )
+            .shadow(
+                color: forceDarkCinema ? Color.black.opacity(0.30) : Color.clear,
+                radius: forceDarkCinema ? 12 : 0,
+                x: 0,
+                y: forceDarkCinema ? 6 : 0
+            )
+    }
+}
+
+public extension View {
+    func liquidGlass(
+        cornerRadius: CGFloat = 14,
+        material: NSVisualEffectView.Material = .hudWindow,
+        tintOpacity: Double = 0.05,
+        forceDarkCinema: Bool = false
+    ) -> some View {
+        modifier(LiquidGlassSurface(
+            cornerRadius: cornerRadius,
+            material: material,
+            tintOpacity: tintOpacity,
+            forceDarkCinema: forceDarkCinema
+        ))
+    }
+}
+
+/// Читаемые бейджи рейтингов КП и IMDb с увеличенной типографикой.
+public struct RatingBadgesView: View {
+    public let ratings: RatingPair?
+    public var compact: Bool = true
+    public var forceDarkBackdrop: Bool = false
+    public var isDark: Bool = true
+
+    public init(ratings: RatingPair?, compact: Bool = true, forceDarkBackdrop: Bool = false, isDark: Bool = true) {
+        self.ratings = ratings
+        self.compact = compact
+        self.forceDarkBackdrop = forceDarkBackdrop
+        self.isDark = isDark
+    }
+
+    public var body: some View {
+        if let ratings, !ratings.isEmpty {
+            if compact {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let kp = ratings.kinopoisk {
+                        badge(
+                            label: "КП",
+                            score: kp.formattedValue,
+                            votes: nil,
+                            accent: Color(red: 1.0, green: 0.44, blue: 0.10)
+                        )
+                    }
+                    if let imdb = ratings.imdb {
+                        badge(
+                            label: "IMDb",
+                            score: imdb.formattedValue,
+                            votes: nil,
+                            accent: Color(red: 0.92, green: 0.70, blue: 0.06)
+                        )
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    if let kp = ratings.kinopoisk {
+                        badge(
+                            label: "КП",
+                            score: kp.formattedValue,
+                            votes: kp.formattedVotes,
+                            accent: Color(red: 1.0, green: 0.44, blue: 0.10)
+                        )
+                    }
+                    if let imdb = ratings.imdb {
+                        badge(
+                            label: "IMDb",
+                            score: imdb.formattedValue,
+                            votes: imdb.formattedVotes,
+                            accent: Color(red: 0.92, green: 0.70, blue: 0.06)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private func badge(label: String, score: String, votes: String?, accent: Color) -> some View {
+        let useDark = compact || forceDarkBackdrop || isDark
+        return HStack(spacing: 4) {
+            Text(label)
+                .font(.system(size: compact ? 11 : 13, weight: .bold))
+                .foregroundStyle(accent)
+            Text(score)
+                .font(.system(size: compact ? 12 : 14, weight: .bold, design: .rounded))
+                .foregroundStyle(useDark ? .white : Color(red: 0.10, green: 0.12, blue: 0.16))
+            if let votes {
+                Text("(\(votes))")
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(useDark ? .white.opacity(0.68) : Color.black.opacity(0.55))
+            }
+        }
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, compact ? 7 : 11)
+        .padding(.vertical, compact ? 3.5 : 5.5)
+        .background(
+            useDark ? Color.black.opacity(0.74) : accent.opacity(0.14),
+            in: Capsule()
+        )
+        .overlay {
+            if !compact {
+                Capsule().strokeBorder(
+                    useDark ? Color.white.opacity(0.18) : accent.opacity(0.32),
+                    lineWidth: 0.75
+                )
+            }
+        }
+    }
+}
+
+/// Обработчик клика + `Cmd+Click` / клика колёсиком мыши для открытия в новой вкладке.
+public struct CardClickModifier: NSViewRepresentable {
+    public let onPrimaryClick: () -> Void
+    public let onNewTabClick: () -> Void
+
+    public func makeNSView(context: Context) -> ClickCaptureNSView {
+        let view = ClickCaptureNSView()
+        view.onPrimaryClick = onPrimaryClick
+        view.onNewTabClick = onNewTabClick
+        return view
+    }
+
+    public func updateNSView(_ nsView: ClickCaptureNSView, context: Context) {
+        nsView.onPrimaryClick = onPrimaryClick
+        nsView.onNewTabClick = onNewTabClick
+    }
+}
+
+public final class ClickCaptureNSView: NSView {
+    var onPrimaryClick: (() -> Void)?
+    var onNewTabClick: (() -> Void)?
+
+    public override var isOpaque: Bool { false }
+
+    public override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.command) {
+            onNewTabClick?()
+        } else {
+            onPrimaryClick?()
+        }
+    }
+
+    public override func otherMouseDown(with event: NSEvent) {
+        if event.buttonNumber == 2 {
+            onNewTabClick?()
+        } else {
+            super.otherMouseDown(with: event)
+        }
+    }
+}
+
+// MARK: - Горизонтальная карусель с плавными стрелками навигации по бокам при наведении
+
+/// Единый лёгкий диспетчер вертикальной прокрутки поверх горизонтальных каруселей:
+/// вместо создания отдельного `NSEvent` монитора на каждую карусель (что вызывало микростаттеры при переиспользовании строк `List`),
+/// держит ровно 1 монитор на всё приложение.
+@MainActor
+private final class VerticalScrollForwarder {
+    static let shared = VerticalScrollForwarder()
+    private struct Entry {
+        weak var horizontalSV: NSScrollView?
+        weak var parentVerticalSV: NSScrollView?
+    }
+    private var entries: [ObjectIdentifier: Entry] = [:]
+    private var monitor: Any?
+
+    func register(horizontal: NSScrollView, parentVertical: NSScrollView) {
+        // Очищаем протухшие ссылки на переиспользованные NSScrollView
+        entries = entries.filter { $0.value.horizontalSV != nil && $0.value.parentVerticalSV != nil }
+        entries[ObjectIdentifier(horizontal)] = Entry(horizontalSV: horizontal, parentVerticalSV: parentVertical)
+        if monitor == nil {
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                guard let self else { return event }
+                // Быстрый выход: если жест горизонтальный — вообще ничего не проверяем
+                guard abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) else { return event }
+                guard let win = event.window else { return event }
+                let loc = event.locationInWindow
+                for entry in self.entries.values {
+                    guard let hsv = entry.horizontalSV,
+                          let psv = entry.parentVerticalSV,
+                          hsv.window === win,
+                          !hsv.isHiddenOrHasHiddenAncestor else { continue }
+                    let pt = hsv.convert(loc, from: nil)
+                    if hsv.bounds.contains(pt) {
+                        psv.scrollWheel(with: event)
+                        return nil
+                    }
+                }
+                return event
+            }
+        }
+    }
+
+    func unregister(horizontal: NSScrollView) {
+        entries.removeValue(forKey: ObjectIdentifier(horizontal))
+    }
+}
+
+@MainActor
+final class CarouselArrowState: ObservableObject {
+    @Published var isHovered: Bool = false
+    @Published var canScrollLeft: Bool = false
+    @Published var canScrollRight: Bool = false
+}
+
+@MainActor
+final class HorizontalCarouselScrollController: ObservableObject {
+    weak var scrollView: NSScrollView?
+    private var endScrollObserver: NSObjectProtocol?
+    let arrowState = CarouselArrowState()
+
+    deinit {
+        if let obs = endScrollObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    func setHovered(_ hovering: Bool) {
+        if hovering {
+            refreshArrowState()
+        }
+        if arrowState.isHovered != hovering {
+            arrowState.isHovered = hovering
+        }
+    }
+
+    func refreshArrowState() {
+        let state = boundsState()
+        if arrowState.canScrollLeft != state.canLeft { arrowState.canScrollLeft = state.canLeft }
+        if arrowState.canScrollRight != state.canRight { arrowState.canScrollRight = state.canRight }
+    }
+
+    func attach(to view: NSScrollView) {
+        guard scrollView !== view else { return }
+        if let old = scrollView {
+            VerticalScrollForwarder.shared.unregister(horizontal: old)
+        }
+        if let obs = endScrollObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        scrollView = view
+        view.verticalScrollElasticity = .none
+        view.hasVerticalScroller = false
+
+        var cursor = view.superview
+        while let v = cursor {
+            if let parentSV = v as? NSScrollView, parentSV !== view {
+                VerticalScrollForwarder.shared.register(horizontal: view, parentVertical: parentSV)
+                break
+            }
+            cursor = v.superview
+        }
+
+        endScrollObserver = NotificationCenter.default.addObserver(
+            forName: NSScrollView.didEndLiveScrollNotification,
+            object: view,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshArrowState()
+            }
+        }
+        refreshArrowState()
+    }
+
+    func boundsState() -> (canLeft: Bool, canRight: Bool) {
+        guard let sv = scrollView, let docView = sv.documentView else {
+            return (false, true)
+        }
+        let visible = sv.documentVisibleRect
+        let docWidth = docView.bounds.width
+        guard docWidth > visible.width + 6 else {
+            return (false, false)
+        }
+        let canLeft = visible.minX > 4
+        let canRight = visible.maxX < docWidth - 4
+        return (canLeft, canRight)
+    }
+
+    func scrollToStart() {
+        guard let sv = scrollView else { return }
+        let clipView = sv.contentView
+        let targetOrigin = NSPoint(x: 0, y: clipView.bounds.origin.y)
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.22
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            clipView.animator().setBoundsOrigin(targetOrigin)
+        } completionHandler: { [weak self, weak sv] in
+            Task { @MainActor in
+                if let sv {
+                    sv.reflectScrolledClipView(sv.contentView)
+                }
+                self?.refreshArrowState()
+            }
+        }
+    }
+
+    func scroll(direction: Int) {
+        guard let sv = scrollView, let docView = sv.documentView else { return }
+        let clipView = sv.contentView
+        let visible = sv.documentVisibleRect
+        let docWidth = docView.bounds.width
+        let maxX = max(0, docWidth - visible.width)
+        let step = max(240, visible.width * 0.78)
+        let targetX = min(max(0, visible.minX + CGFloat(direction) * step), maxX)
+        let targetOrigin = NSPoint(x: targetX, y: clipView.bounds.origin.y)
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.30
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            clipView.animator().setBoundsOrigin(targetOrigin)
+        } completionHandler: { [weak self, weak sv] in
+            Task { @MainActor in
+                if let sv {
+                    sv.reflectScrolledClipView(sv.contentView)
+                }
+                self?.refreshArrowState()
+            }
+        }
+    }
+}
+
+private struct HorizontalScrollViewLocator: NSViewRepresentable {
+    let controller: HorizontalCarouselScrollController
+
+    func makeNSView(context: Context) -> LocatorNSView {
+        let view = LocatorNSView()
+        view.onFoundScrollView = { [weak controller] sv in
+            Task { @MainActor in
+                controller?.attach(to: sv)
+            }
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: LocatorNSView, context: Context) {
+        nsView.locateIfNeeded()
+    }
+
+    final class LocatorNSView: NSView {
+        var onFoundScrollView: ((NSScrollView) -> Void)?
+        private weak var lastFound: NSScrollView?
+
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            locateIfNeeded()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            locateIfNeeded()
+        }
+
+        func locateIfNeeded() {
+            var current: NSView? = superview
+            while let v = current {
+                if let sv = v as? NSScrollView {
+                    if lastFound !== sv {
+                        lastFound = sv
+                        onFoundScrollView?(sv)
+                    }
+                    return
+                }
+                current = v.superview
+            }
+        }
+    }
+}
+
+/// Пассивный трекер наведения на карусель (`hitTest == nil`),
+/// который НИКОГДА не перехватывает клики по карточкам и жесты горизонтального скролла тачпада.
+private struct PassiveHoverOverlay: NSViewRepresentable {
+    let onHoverChanged: (Bool) -> Void
+
+    func makeNSView(context: Context) -> PassiveHoverNSView {
+        let v = PassiveHoverNSView()
+        v.onHoverChanged = onHoverChanged
+        return v
+    }
+
+    func updateNSView(_ nsView: PassiveHoverNSView, context: Context) {
+        nsView.onHoverChanged = onHoverChanged
+    }
+
+    final class PassiveHoverNSView: NSView {
+        var onHoverChanged: ((Bool) -> Void)?
+        private var trackingArea: NSTrackingArea?
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            nil
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let area = trackingArea {
+                removeTrackingArea(area)
+            }
+            let area = NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            )
+            addTrackingArea(area)
+            trackingArea = area
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            onHoverChanged?(true)
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            onHoverChanged?(false)
+        }
+    }
+}
+
+/// Горизонтальный `ScrollView` с плавными кнопками `‹` / `›` по бокам,
+/// которые появляются только при наведении на область карусели и листают плавно через CoreAnimation.
+/// ВАЖНО:
+/// - Наведение отслеживается через `PassiveHoverOverlay` (`hitTest == nil`), чтобы клики по карточкам
+///   и горизонтальные жесты тачпада проходили на 100% нативно.
+/// - Состояние кнопок изолировано в `CarouselArrowEdgeButton`, чтобы прохождение курсора
+///   во время вертикального скролла НИКОГДА не перерисовывало `content()` (карточки).
+public struct HorizontalArrowCarousel<Content: View>: View {
+    private let arrowVerticalOffset: CGFloat
+    private let forceDarkArrows: Bool
+    private let resetScrollToken: Int
+    private let content: () -> Content
+
+    @StateObject private var controller = HorizontalCarouselScrollController()
+
+    public init(
+        arrowVerticalOffset: CGFloat = 0,
+        forceDarkArrows: Bool = false,
+        resetScrollToken: Int = 0,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.arrowVerticalOffset = arrowVerticalOffset
+        self.forceDarkArrows = forceDarkArrows
+        self.resetScrollToken = resetScrollToken
+        self.content = content
+    }
+
+    public var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            content()
+                .background(
+                    HorizontalScrollViewLocator(controller: controller)
+                        .frame(width: 0, height: 0)
+                        .allowsHitTesting(false)
+                )
+        }
+        .onChange(of: resetScrollToken) { _, _ in
+            controller.scrollToStart()
+        }
+        .overlay {
+            PassiveHoverOverlay { hovering in
+                controller.setHovered(hovering)
+            }
+        }
+        .overlay(alignment: .leading) {
+            CarouselArrowEdgeButton(
+                controller: controller,
+                arrowState: controller.arrowState,
+                direction: -1,
+                systemName: "chevron.left",
+                arrowVerticalOffset: arrowVerticalOffset,
+                forceDarkArrows: forceDarkArrows
+            )
+        }
+        .overlay(alignment: .trailing) {
+            CarouselArrowEdgeButton(
+                controller: controller,
+                arrowState: controller.arrowState,
+                direction: 1,
+                systemName: "chevron.right",
+                arrowVerticalOffset: arrowVerticalOffset,
+                forceDarkArrows: forceDarkArrows
+            )
+        }
+    }
+}
+
+private struct CarouselArrowEdgeButton: View {
+    @Environment(\.themePalette) private var palette
+    let controller: HorizontalCarouselScrollController
+    @ObservedObject var arrowState: CarouselArrowState
+    let direction: Int
+    let systemName: String
+    let arrowVerticalOffset: CGFloat
+    let forceDarkArrows: Bool
+
+    var body: some View {
+        let isVisible = arrowState.isHovered && (direction < 0 ? arrowState.canScrollLeft : arrowState.canScrollRight)
+        let darkStyle = forceDarkArrows || palette.isDark
+        Button {
+            controller.scroll(direction: direction)
+        } label: {
+            Image(systemName: systemName)
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(darkStyle ? Color.white : Color(red: 0.12, green: 0.14, blue: 0.18))
+                .frame(width: 38, height: 38)
+                .background(
+                    Circle()
+                        .fill(darkStyle ? Color.black.opacity(0.76) : Color.white.opacity(0.94))
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(darkStyle ? Color.white.opacity(0.24) : Color.black.opacity(0.14), lineWidth: 0.9)
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 8)
+        .offset(y: arrowVerticalOffset)
+        .opacity(isVisible ? 1 : 0)
+        .scaleEffect(isVisible ? 1 : 0.86)
+        .allowsHitTesting(isVisible)
+        .animation(.easeOut(duration: 0.16), value: isVisible)
+    }
+}

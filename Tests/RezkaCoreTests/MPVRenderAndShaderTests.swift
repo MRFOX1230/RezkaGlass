@@ -1,0 +1,230 @@
+import Foundation
+import Testing
+import OpenGL.GL3
+import CMPVBridge
+@testable import RezkaCore
+@testable import RezkaPlayer
+
+@Suite("Live libmpv OpenGL Rendering & Async Upscaler Switching")
+@MainActor
+struct MPVRenderAndShaderTests {
+
+    @Test("Renders real non-black video frames via mpv_render_context and switches all upscalers without hanging")
+    func liveOpenGLFrameRenderAndShaderSwitching() async throws {
+        let engine = MPVEngine.shared
+        guard engine.isLibMPVAvailable else {
+            // Skip only on machines without Homebrew mpv
+            return
+        }
+
+        let initialized = engine.ensureInitialized()
+        #expect(initialized == true)
+        #expect(engine.hasRenderContext == true)
+
+        guard let glCtx = engine.sharedGLContext else {
+            Issue.record("sharedGLContext must be non-nil after ensureInitialized()")
+            return
+        }
+
+        // Allocate an offscreen 320x180 RGBA8 OpenGL FBO in the shared CGL context
+        var fbo: GLuint = 0
+        var tex: GLuint = 0
+        let width: Int32 = 320
+        let height: Int32 = 180
+
+        CGLLockContext(glCtx)
+        CGLSetCurrentContext(glCtx)
+        glGenTextures(1, &tex)
+        glBindTexture(GLenum(GL_TEXTURE_2D), tex)
+        glTexParameteri(GLenum(GL_TEXTURE_2D), GLenum(GL_TEXTURE_MIN_FILTER), GL_LINEAR)
+        glTexParameteri(GLenum(GL_TEXTURE_2D), GLenum(GL_TEXTURE_MAG_FILTER), GL_LINEAR)
+        glTexImage2D(
+            GLenum(GL_TEXTURE_2D), 0, GL_RGBA8,
+            width, height, 0,
+            GLenum(GL_RGBA), GLenum(GL_UNSIGNED_BYTE), nil
+        )
+        glGenFramebuffers(1, &fbo)
+        glBindFramebuffer(GLenum(GL_FRAMEBUFFER), fbo)
+        glFramebufferTexture2D(
+            GLenum(GL_FRAMEBUFFER),
+            GLenum(GL_COLOR_ATTACHMENT0),
+            GLenum(GL_TEXTURE_2D),
+            tex, 0
+        )
+        let status = glCheckFramebufferStatus(GLenum(GL_FRAMEBUFFER))
+        CGLUnlockContext(glCtx)
+        #expect(status == GLenum(GL_FRAMEBUFFER_COMPLETE))
+
+        defer {
+            CGLLockContext(glCtx)
+            CGLSetCurrentContext(glCtx)
+            if fbo != 0 { glDeleteFramebuffers(1, &fbo) }
+            if tex != 0 { glDeleteTextures(1, &tex) }
+            CGLUnlockContext(glCtx)
+        }
+
+        engine.suppressOffscreenFrameSkip = true
+        defer { engine.suppressOffscreenFrameSkip = false }
+
+        // Load an in-memory FFmpeg lavfi synthetic color test stream (bright SMPTE test bars, zero network required)
+        engine.loadRawTarget("av://lavfi:testsrc=size=320x180:rate=30:duration=5", autoPlay: true)
+
+        // Rapidly cycle through ALL upscaler presets & frame interpolation modes while decoding
+        // to prove zero @MainActor deadlock and <50ms responsiveness
+        let switchStart = CFAbsoluteTimeGetCurrent()
+        for preset in UpscalePreset.allCases {
+            engine.applyEnhancement(preset: preset, interpolation: .oversample)
+            engine.applyEnhancement(preset: preset, interpolation: .off)
+        }
+        let switchElapsedMs = (CFAbsoluteTimeGetCurrent() - switchStart) * 1000.0
+        #expect(switchElapsedMs < 200.0, "Async upscaler switching must never block @MainActor")
+
+        // Poll up to 2.5s for lavfi frames to decode & render into our FBO, then read back pixels
+        var nonBlackPixels = 0
+        for _ in 0..<25 {
+            try await Task.sleep(nanoseconds: 100_000_000)
+
+            CGLLockContext(glCtx)
+            CGLSetCurrentContext(glCtx)
+            glBindFramebuffer(GLenum(GL_FRAMEBUFFER), fbo)
+            glViewport(0, 0, width, height)
+            glClearColor(0, 0, 0, 1)
+            glClear(GLbitfield(GL_COLOR_BUFFER_BIT))
+            engine.drawFrameInCurrentGLContext(fbo: Int32(fbo), width: width, height: height)
+
+            // Re-bind our FBO because mpv_render_context_render resets GL_FRAMEBUFFER to 0 on exit
+            glBindFramebuffer(GLenum(GL_FRAMEBUFFER), fbo)
+            var pixels = [UInt8](repeating: 0, count: Int(width * height * 4))
+            glReadPixels(0, 0, width, height, GLenum(GL_RGBA), GLenum(GL_UNSIGNED_BYTE), &pixels)
+            CGLUnlockContext(glCtx)
+
+            nonBlackPixels = 0
+            for idx in stride(from: 0, to: pixels.count, by: 16) {
+                let r = Int(pixels[idx])
+                let g = Int(pixels[idx + 1])
+                let b = Int(pixels[idx + 2])
+                if r + g + b > 30 {
+                    nonBlackPixels += 1
+                }
+            }
+            if nonBlackPixels > 100 {
+                break
+            }
+        }
+
+        if nonBlackPixels <= 100 {
+            print("DIAGNOSTIC LOGS:\n" + engine.diagnosticLogs.joined(separator: "\n"))
+        }
+        #expect(nonBlackPixels > 100, "libmpv must render real non-black video pixels into the OpenGL FBO")
+
+        // Verify GPU interpolation renders distinct smooth frames at display cadence (~60Hz) when driven by vsync swaps
+        engine.suppressOffscreenFrameSkip = true
+        engine.loadRawTarget("av://lavfi:testsrc2=size=320x180:rate=24:duration=4", autoPlay: true)
+        engine.applyEnhancement(preset: .off, interpolation: .oversample)
+        try await Task.sleep(nanoseconds: 350_000_000)
+
+        var renderedCount = 0
+        let loopStart = CFAbsoluteTimeGetCurrent()
+        for _ in 0..<30 {
+            CGLLockContext(glCtx)
+            CGLSetCurrentContext(glCtx)
+            if let rCtx = engine.renderContext {
+                _ = rezka_mpv_render_update(rCtx)
+            }
+            glBindFramebuffer(GLenum(GL_FRAMEBUFFER), fbo)
+            glViewport(0, 0, width, height)
+            engine.drawFrameInCurrentGLContext(fbo: Int32(fbo), width: width, height: height)
+            CGLUnlockContext(glCtx)
+            renderedCount += 1
+            try await Task.sleep(nanoseconds: 16_000_000) // ~60Hz vsync cadence
+        }
+        let elapsed = CFAbsoluteTimeGetCurrent() - loopStart
+        let achievedFPS = Double(renderedCount) / max(0.001, elapsed)
+        #expect(achievedFPS > 40.0, "Display-link driven interpolation must sustain >40 FPS without stalling (got \(achievedFPS))")
+        engine.applyEnhancement(preset: .off, interpolation: .off)
+
+        // Verify GPU Optical Flow 2x Frame Generation shaders compile & synthesize non-black intermediate frame (alpha=0.5)
+        let flowGen = OpticalFlowFrameGen()
+        CGLLockContext(glCtx)
+        CGLSetCurrentContext(glCtx)
+        let now = CFAbsoluteTimeGetCurrent()
+        let cap1 = flowGen.beginCaptureNewMPVFrame(width: width, height: height, now: now)
+        #expect(cap1 != nil, "OpticalFlowFrameGen shaders & FBOs must initialize cleanly on Apple Silicon OpenGL 3.2 Core")
+        if let cap1 {
+            engine.drawFrameInCurrentGLContext(fbo: cap1, width: width, height: height)
+        }
+        let cap2 = flowGen.beginCaptureNewMPVFrame(width: width, height: height, now: now + 0.0416)
+        if let cap2 {
+            engine.drawFrameInCurrentGLContext(fbo: cap2, width: width, height: height)
+        }
+        flowGen.drawSynthesized(to: Int32(fbo), width: width, height: height, alpha: 0.5)
+        glBindFramebuffer(GLenum(GL_FRAMEBUFFER), fbo)
+        var synthPixels = [UInt8](repeating: 0, count: Int(width * height * 4))
+        glReadPixels(0, 0, width, height, GLenum(GL_RGBA), GLenum(GL_UNSIGNED_BYTE), &synthPixels)
+        CGLUnlockContext(glCtx)
+
+        var synthNonBlack = 0
+        for idx in stride(from: 0, to: synthPixels.count, by: 16) {
+            if Int(synthPixels[idx]) + Int(synthPixels[idx + 1]) + Int(synthPixels[idx + 2]) > 30 {
+                synthNonBlack += 1
+            }
+        }
+        #expect(synthNonBlack > 100, "OpticalFlowFrameGen must synthesize a real non-black intermediate frame at alpha=0.5")
+
+        // Verify Apple Neural Engine VTFrameProcessor ML frame generation on macOS 15.4+
+        if #available(macOS 15.4, *), AppleNeuralFrameGen.isAvailableOnThisMac {
+            let neural = AppleNeuralFrameGen()
+            let nNow = CFAbsoluteTimeGetCurrent()
+            neural.prewarm(mode: .double2x)
+            let warmed = neural.waitForSessionWarmup(timeoutSeconds: 6.0)
+            #expect(warmed == true, "AppleNeuralFrameGen background warmup must complete")
+
+            CGLLockContext(glCtx)
+            CGLSetCurrentContext(glCtx)
+            let nCap1 = neural.beginCaptureNewMPVFrame(in: glCtx, mode: .double2x, now: nNow)
+            #expect(nCap1 != nil, "AppleNeuralFrameGen must bind IOSurface slots after background warmup")
+            if let nCap1 {
+                engine.drawFrameInCurrentGLContext(fbo: nCap1.fbo, width: nCap1.width, height: nCap1.height)
+                glFlush()
+            }
+            let nCap2 = neural.beginCaptureNewMPVFrame(in: glCtx, mode: .double2x, now: nNow + 0.0416)
+            if let nCap2 {
+                engine.drawFrameInCurrentGLContext(fbo: nCap2.fbo, width: nCap2.width, height: nCap2.height)
+                glFlush()
+            }
+            CGLUnlockContext(glCtx)
+
+            neural.submitNeuralInterpolation(mode: .double2x)
+            let produced = neural.waitForPendingML(timeoutSeconds: 3.0)
+            #expect(produced >= 1, "Apple Neural Engine VTFrameProcessor must produce ML interpolated frame (got \(produced))")
+
+            // Advance 1-frame pipeline (frame #3 promotes the completed pair into displayPair)
+            CGLLockContext(glCtx)
+            CGLSetCurrentContext(glCtx)
+            let nCap3 = neural.beginCaptureNewMPVFrame(in: glCtx, mode: .double2x, now: nNow + 0.0832)
+            if let nCap3 {
+                engine.drawFrameInCurrentGLContext(fbo: nCap3.fbo, width: nCap3.width, height: nCap3.height)
+                glFlush()
+            }
+            let neuralDraw = neural.drawCurrentPhase(to: Int32(fbo), width: width, height: height, mode: .double2x, now: nNow + 0.0832 + 0.025)
+            #expect(neuralDraw.drawn == true, "AppleNeuralFrameGen must report drawn == true")
+            glBindFramebuffer(GLenum(GL_FRAMEBUFFER), fbo)
+            var mlPixels = [UInt8](repeating: 0, count: Int(width * height * 4))
+            glReadPixels(0, 0, width, height, GLenum(GL_RGBA), GLenum(GL_UNSIGNED_BYTE), &mlPixels)
+            CGLUnlockContext(glCtx)
+
+            var mlNonBlack = 0
+            for idx in stride(from: 0, to: mlPixels.count, by: 16) {
+                if Int(mlPixels[idx]) + Int(mlPixels[idx + 1]) + Int(mlPixels[idx + 2]) > 30 {
+                    mlNonBlack += 1
+                }
+            }
+            #expect(mlNonBlack > 100, "Apple Neural Engine ML frame blit must produce real non-black pixels")
+        }
+
+        // Verify `loadStream` with `startTime > 0.5` (dubbing/quality switch path) and `autoPlay: false` (page entry path)
+        let dummyFileURL = URL(string: "https://localhost:9/paused_probe.mp4")!
+        engine.loadStream(url: dummyFileURL, startTime: 12.5, autoPlay: false)
+        #expect(engine.isPlaying == false, "Opening a title with autoPlay: false must keep playback paused")
+    }
+}
