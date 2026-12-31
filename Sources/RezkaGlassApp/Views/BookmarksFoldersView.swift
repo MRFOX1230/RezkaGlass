@@ -285,6 +285,7 @@ struct BookmarksFoldersView: View {
                     .padding(.horizontal, 26)
                     .padding(.top, 4)
                     .padding(.bottom, 26)
+                    .containerRelativeFrame(.horizontal)
                     .background(
                         VerticalScrollElasticityLock()
                             .frame(width: 0, height: 0)

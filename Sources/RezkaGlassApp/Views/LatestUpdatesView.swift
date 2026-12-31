@@ -116,6 +116,7 @@ struct LatestUpdatesView: View {
                     }
                     .padding(.horizontal, 26)
                     .padding(.bottom, 24)
+                    .containerRelativeFrame(.horizontal)
                     .background(
                         VerticalScrollElasticityLock()
                             .frame(width: 0, height: 0)

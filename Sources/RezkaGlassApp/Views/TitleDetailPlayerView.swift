@@ -144,6 +144,7 @@ struct TitleDetailPlayerView: View {
                             Color.clear.frame(height: 28)
                         }
                     }
+                    .containerRelativeFrame(.horizontal)
                     .background(
                         VerticalScrollElasticityLock()
                             .frame(width: 0, height: 0)

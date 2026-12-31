@@ -408,7 +408,7 @@ struct MainShellView: View {
                             }
 
                             if visitedSections.contains(.reactions) {
-                                ReactionsView()
+                                ReactionsView(isActive: activeSection == .reactions)
                                     .background(canvasBG)
                                     .opacity(activeSection == .reactions ? 1 : 0)
                                     .allowsHitTesting(activeSection == .reactions)

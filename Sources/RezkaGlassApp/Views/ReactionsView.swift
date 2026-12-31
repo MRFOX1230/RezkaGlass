@@ -7,6 +7,7 @@ import RezkaCore
 struct ReactionsView: View {
     @Environment(\.themePalette) private var palette
     @EnvironmentObject private var appState: AppState
+    var isActive: Bool = true
 
     enum ReactionTab: String, CaseIterable, Identifiable {
         case liked = "Нравится"
@@ -105,46 +106,52 @@ struct ReactionsView: View {
                 .padding(.top, 90)
             } else {
                 let rowChunks = chunkReactions(items, columns: gridColumnCount)
-                let cardTotalHeight = cardPosterHeight + 63
+                let eagerCount = min(8, rowChunks.count)
+                let reactionsVersion = appState.titleReactionsVersion
                 ScrollView(.vertical, showsIndicators: true) {
-                    LazyVStack(spacing: 16) {
-                        ForEach(rowChunks) { chunk in
-                            HStack(alignment: .top, spacing: 16) {
-                                ForEach(chunk.items) { entry in
-                                    StoredReactionCardView(
-                                        entry: entry,
-                                        isLiked: selectedTab == .liked,
-                                        userScore: entry.rezkaItem.flatMap { appState.userVotedScoresByTitleId[$0.id] },
+                    VStack(spacing: 0) {
+                        // Первые 8 рядов (48 карточек) удерживаются в готовых слоях GPU — 0 пересозданий при скролле «Оценок»!
+                        VStack(spacing: 16) {
+                            ForEach(Array(rowChunks.prefix(eagerCount)), id: \.id) { chunk in
+                                ReactionChunkRowView(
+                                    isActive: isActive,
+                                    chunkID: chunk.id,
+                                    items: chunk.items,
+                                    gridColumnCount: gridColumnCount,
+                                    isLikedTab: selectedTab == .liked,
+                                    posterHeight: cardPosterHeight,
+                                    reactionsVersion: reactionsVersion,
+                                    palette: palette,
+                                    appState: appState
+                                )
+                                .equatable()
+                            }
+                        }
+
+                        if rowChunks.count > eagerCount {
+                            LazyVStack(spacing: 16) {
+                                ForEach(Array(rowChunks.dropFirst(eagerCount)), id: \.id) { chunk in
+                                    ReactionChunkRowView(
+                                        isActive: isActive,
+                                        chunkID: chunk.id,
+                                        items: chunk.items,
+                                        gridColumnCount: gridColumnCount,
+                                        isLikedTab: selectedTab == .liked,
                                         posterHeight: cardPosterHeight,
+                                        reactionsVersion: reactionsVersion,
                                         palette: palette,
-                                        onOpen: {
-                                            let openInBg = NSEvent.modifierFlags.contains(.command)
-                                            appState.openStoredReactionTitle(entry, activate: !openInBg)
-                                        },
-                                        onToggleLike: {
-                                            appState.toggleLikeForStoredReaction(entry)
-                                        },
-                                        onToggleDislike: {
-                                            appState.toggleDislikeForStoredReaction(entry)
-                                        }
+                                        appState: appState
                                     )
                                     .equatable()
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: cardTotalHeight)
-                                }
-                                if chunk.items.count < gridColumnCount {
-                                    ForEach(0..<(gridColumnCount - chunk.items.count), id: \.self) { _ in
-                                        Color.clear
-                                            .frame(maxWidth: .infinity)
-                                            .frame(height: cardTotalHeight)
-                                    }
                                 }
                             }
+                            .padding(.top, 16)
                         }
                     }
                     .padding(.horizontal, 26)
                     .padding(.top, 6)
                     .padding(.bottom, 26)
+                    .containerRelativeFrame(.horizontal)
                     .background(
                         VerticalScrollElasticityLock()
                             .frame(width: 0, height: 0)
@@ -155,6 +162,11 @@ struct ReactionsView: View {
         }
         .task {
             appState.reconcileUnlinkedReactionsInBackground()
+            PosterImageCache.shared.prefetch(urls: items.compactMap(\.posterURL))
+        }
+        .onChange(of: selectedTab) { _, _ in
+            let current = selectedTab == .liked ? appState.likedReactionTitles : appState.dislikedReactionTitles
+            PosterImageCache.shared.prefetch(urls: current.compactMap(\.posterURL))
         }
         .background(
             GeometryReader { geo in
@@ -193,6 +205,66 @@ struct ReactionsView: View {
     }
 }
 
+private struct ReactionChunkRowView: View, Equatable {
+    let isActive: Bool
+    let chunkID: String
+    let items: [StoredReactionTitle]
+    let gridColumnCount: Int
+    let isLikedTab: Bool
+    let posterHeight: CGFloat
+    let reactionsVersion: Int
+    let palette: ThemePalette
+    let appState: AppState
+
+    static func == (lhs: ReactionChunkRowView, rhs: ReactionChunkRowView) -> Bool {
+        if !lhs.isActive && !rhs.isActive && lhs.palette.isDark == rhs.palette.isDark {
+            return true
+        }
+        return lhs.isActive == rhs.isActive
+            && lhs.chunkID == rhs.chunkID
+            && lhs.items.count == rhs.items.count
+            && lhs.isLikedTab == rhs.isLikedTab
+            && lhs.posterHeight == rhs.posterHeight
+            && lhs.reactionsVersion == rhs.reactionsVersion
+            && lhs.palette.isDark == rhs.palette.isDark
+    }
+
+    var body: some View {
+        let cardTotalHeight = posterHeight + 63
+        HStack(alignment: .top, spacing: 16) {
+            ForEach(items) { entry in
+                StoredReactionCardView(
+                    entry: entry,
+                    isLiked: isLikedTab,
+                    userScore: entry.rezkaItem.flatMap { appState.userVotedScoresByTitleId[$0.id] },
+                    posterHeight: posterHeight,
+                    palette: palette,
+                    onOpen: {
+                        let openInBg = NSEvent.modifierFlags.contains(.command)
+                        appState.openStoredReactionTitle(entry, activate: !openInBg)
+                    },
+                    onToggleLike: {
+                        appState.toggleLikeForStoredReaction(entry)
+                    },
+                    onToggleDislike: {
+                        appState.toggleDislikeForStoredReaction(entry)
+                    }
+                )
+                .equatable()
+                .frame(maxWidth: .infinity)
+                .frame(height: cardTotalHeight)
+            }
+            if items.count < gridColumnCount {
+                ForEach(0..<(gridColumnCount - items.count), id: \.self) { _ in
+                    Color.clear
+                        .frame(maxWidth: .infinity)
+                        .frame(height: cardTotalHeight)
+                }
+            }
+        }
+    }
+}
+
 private struct StoredReactionCardView: View, Equatable {
     let entry: StoredReactionTitle
     let isLiked: Bool
@@ -217,13 +289,6 @@ private struct StoredReactionCardView: View, Equatable {
             ZStack(alignment: .topLeading) {
                 CachedPosterView(url: entry.posterURL, title: entry.title, cornerRadius: 13)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                LinearGradient(
-                    colors: [Color.clear, Color.black.opacity(0.55)],
-                    startPoint: .center,
-                    endPoint: .bottom
-                )
-                .cornerRadius(13)
 
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 4) {

@@ -265,6 +265,7 @@ struct CatalogGridView: View {
                 }
                 .padding(.horizontal, 26)
                 .padding(.bottom, 28)
+                .containerRelativeFrame(.horizontal)
                 .background(
                     VerticalScrollElasticityLock()
                         .frame(width: 0, height: 0)
