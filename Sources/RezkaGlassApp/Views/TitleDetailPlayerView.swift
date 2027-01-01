@@ -28,7 +28,6 @@ struct TitleDetailPlayerView: View {
     @LocalState private var newBookmarkFolderName = ""
     @LocalState private var revealedSpoilers: Set<String> = []
     @LocalState private var measuredColumnWidth: CGFloat = 960
-    @LocalState private var isTitleEntered: Bool = false
 
     private let topAnchorID = "rezka-title-top"
     private let playerAnchorID = "rezka-player-block"
@@ -47,7 +46,6 @@ struct TitleDetailPlayerView: View {
                         // 1–2. Шапка тайтла + описание поверх плавно затухающего постера
                         ZStack(alignment: .top) {
                             posterWashBackdrop(posterURL: detail.item.posterURL, title: detail.item.title)
-                                .opacity(isTitleEntered ? 1 : 0)
 
                             VStack(alignment: .leading, spacing: 26) {
                                 headerBlock(detail, scrollProxy: scrollProxy)
@@ -63,8 +61,6 @@ struct TitleDetailPlayerView: View {
                             .frame(maxWidth: .infinity)
                         }
                         .id(topAnchorID)
-                        .opacity(isTitleEntered ? 1 : 0)
-                        .offset(y: isTitleEntered ? 0 : 14)
                         .animation(.easeOut(duration: 0.24), value: appState.isLoadingDetail)
 
                         // 3. Выбор озвучки (+ таблица популярности) и сезона (ПЕРЕД плеером)
@@ -72,7 +68,6 @@ struct TitleDetailPlayerView: View {
                             .padding(.horizontal, 36)
                             .frame(maxWidth: 1240, alignment: .leading)
                             .frame(maxWidth: .infinity)
-                            .opacity(isTitleEntered ? 1 : 0)
 
                         // 4. Блок встроенного плеера libmpv
                         playerBlock(detail)
@@ -164,16 +159,7 @@ struct TitleDetailPlayerView: View {
             }
             .task(id: tabManager.activeTabID) {
                 // При переходе на новый тайтл сбрасываем скролл в самый верх.
-                // Если тайтл уже в кэше — показываем его мгновенно без задержки и скрытия!
                 scrollProxy.scrollTo(topAnchorID, anchor: .top)
-                if appState.isLoadingDetail {
-                    isTitleEntered = false
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        isTitleEntered = true
-                    }
-                } else {
-                    isTitleEntered = true
-                }
             }
         }
         }
