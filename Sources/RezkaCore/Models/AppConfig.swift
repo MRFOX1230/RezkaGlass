@@ -163,6 +163,7 @@ public struct RatingsConfig: Codable, Hashable, Sendable {
     public var omdbAPIKey: String
     public var maxConcurrentRequests: Int
     public var recommendationsSource: RecommendationsSource
+    public var semanticEmbeddingsEnabled: Bool
 
     public init(
         enabled: Bool = true,
@@ -170,7 +171,8 @@ public struct RatingsConfig: Codable, Hashable, Sendable {
         kinopoiskUnofficialAPIKey: String = "",
         omdbAPIKey: String = "",
         maxConcurrentRequests: Int = 3,
-        recommendationsSource: RecommendationsSource = .imdb
+        recommendationsSource: RecommendationsSource = .imdb,
+        semanticEmbeddingsEnabled: Bool = true
     ) {
         self.enabled = enabled
         self.cacheTTLHours = cacheTTLHours
@@ -178,10 +180,11 @@ public struct RatingsConfig: Codable, Hashable, Sendable {
         self.omdbAPIKey = omdbAPIKey
         self.maxConcurrentRequests = maxConcurrentRequests
         self.recommendationsSource = recommendationsSource
+        self.semanticEmbeddingsEnabled = semanticEmbeddingsEnabled
     }
 
     enum CodingKeys: String, CodingKey {
-        case enabled, cacheTTLHours, kinopoiskUnofficialAPIKey, omdbAPIKey, maxConcurrentRequests, recommendationsSource
+        case enabled, cacheTTLHours, kinopoiskUnofficialAPIKey, omdbAPIKey, maxConcurrentRequests, recommendationsSource, semanticEmbeddingsEnabled
     }
 
     public init(from decoder: Decoder) throws {
@@ -192,6 +195,7 @@ public struct RatingsConfig: Codable, Hashable, Sendable {
         self.omdbAPIKey = (try? c.decode(String.self, forKey: .omdbAPIKey)) ?? ""
         self.maxConcurrentRequests = (try? c.decode(Int.self, forKey: .maxConcurrentRequests)) ?? 3
         self.recommendationsSource = (try? c.decode(RecommendationsSource.self, forKey: .recommendationsSource)) ?? .imdb
+        self.semanticEmbeddingsEnabled = (try? c.decode(Bool.self, forKey: .semanticEmbeddingsEnabled)) ?? true
     }
 }
 

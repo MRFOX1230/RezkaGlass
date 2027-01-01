@@ -249,6 +249,7 @@ public final class AppState: ObservableObject {
     public let progressStore: WatchProgressStore
     public let player: MPVEngine
     public let voiceSearch = TinyASRVoiceSearchService()
+    public let semanticEmbeddings = SemanticEmbeddingService()
     private let mediaKeys = MediaKeyController()
 
     private var detailCache: [String: MediaDetail] = [:]
@@ -2977,6 +2978,101 @@ public final class AppState: ObservableObject {
 
             guard !Task.isCancelled else { return }
 
+            // 4. Нейросетевой семантический скоринг (EmbeddingGemma 2 на Metal GPU, если модель скачана и включена)
+            var semanticSignals: [String: SemanticMatchSignal] = [:]
+            let useSemantic = await MainActor.run { [weak self] () -> Bool in
+                guard let self else { return false }
+                return self.config.ratings.semanticEmbeddingsEnabled && self.semanticEmbeddings.isModelDownloaded
+            }
+            if useSemantic && !collected.isEmpty && !historySnapshot.isEmpty {
+                var itemsToEmbed: [(key: String, text: String)] = []
+                var seedMeta: [(key: String, title: String, weight: Double, isNegative: Bool)] = []
+                var seenKeys = Set<String>()
+
+                // Берём до 65 наиболее показательных записей истории (свежие + высокооценённые + дизлайки/брошенные)
+                for input in historySnapshot.prefix(65) {
+                    let seedKey = "seed:\(RecommendationEngine.normalizeTitle(input.item.title))"
+                    guard seenKeys.insert(seedKey).inserted else { continue }
+                    let isNeg = input.isDropped || (input.userScore.map { $0 <= 4 } ?? false)
+                    let recency = exp(-Double(min(input.historyIndex, 100)) / 36.0)
+                    let scoreW: Double = {
+                        guard let s = input.userScore else { return 1.0 }
+                        switch s {
+                        case 9...10: return 2.4
+                        case 8: return 1.8
+                        case 7: return 1.3
+                        case 5...6: return 0.65
+                        default: return 1.0
+                        }
+                    }()
+                    let depthW = input.episodesWatchedHint >= 5 ? 1.5 : (input.episodesWatchedHint >= 2 ? 1.2 : 0.85)
+                    let w = (0.45 + 0.55 * recency) * scoreW * depthW * (input.isPositiveFolder ? 1.35 : 1.0)
+                    let text = RecommendationEngine.buildSemanticText(
+                        title: input.item.title,
+                        originalTitle: input.item.originalTitle,
+                        year: input.item.year,
+                        contentType: input.item.contentType,
+                        genres: input.item.genres,
+                        tags: [],
+                        description: input.item.country.map { "Страна: \($0)" }
+                    )
+                    if !text.isEmpty {
+                        itemsToEmbed.append((seedKey, text))
+                        seedMeta.append((seedKey, input.item.title, w, isNeg))
+                    }
+                }
+
+                // Уникальные кандидаты для векторизации
+                var candidateKeys: [String] = []
+                for c in collected {
+                    let norm = RecommendationEngine.normalizeTitle(c.title)
+                    guard !norm.isEmpty else { continue }
+                    let candKey = "cand:\(norm)"
+                    guard seenKeys.insert(candKey).inserted else { continue }
+                    let text = RecommendationEngine.buildSemanticText(
+                        title: c.title,
+                        originalTitle: c.imdbItem?.originalTitle ?? c.rezkaItem?.originalTitle,
+                        year: c.year,
+                        contentType: c.contentType,
+                        genres: c.genres,
+                        tags: c.tags,
+                        description: c.rezkaItem?.country.map { "Страна: \($0)" }
+                    )
+                    if !text.isEmpty {
+                        itemsToEmbed.append((candKey, text))
+                        candidateKeys.append(norm)
+                    }
+                }
+
+                if !itemsToEmbed.isEmpty, let embeddingService = await MainActor.run(body: { [weak self] in self?.semanticEmbeddings }) {
+                    let vectors = await embeddingService.embedTexts(itemsToEmbed)
+                    if !Task.isCancelled && !vectors.isEmpty {
+                        let seedVectors: [SemanticSeedVector] = seedMeta.compactMap { meta in
+                            guard let vec = vectors[meta.key] else { return nil }
+                            return SemanticSeedVector(
+                                title: meta.title,
+                                weight: meta.weight,
+                                isNegative: meta.isNegative,
+                                vector: vec
+                            )
+                        }
+                        var candVectors: [String: [Float]] = [:]
+                        candVectors.reserveCapacity(candidateKeys.count)
+                        for norm in candidateKeys {
+                            if let vec = vectors["cand:\(norm)"] {
+                                candVectors[norm] = vec
+                            }
+                        }
+                        semanticSignals = RecommendationEngine.computeSemanticSignals(
+                            candidateVectors: candVectors,
+                            seedVectors: seedVectors
+                        )
+                    }
+                }
+            }
+
+            guard !Task.isCancelled else { return }
+
             let rankedBatch = RecommendationEngine.rankCandidates(
                 candidates: collected,
                 historyInputs: historySnapshot,
@@ -2988,7 +3084,8 @@ public final class AppState: ObservableObject {
                 recentlyShownKeys: recentlyShownSnapshot,
                 discoveryPool: discoveryPoolSnapshot,
                 discoveryProbabilityPerSlot: 1.0 / 50.0,
-                targetCount: 50
+                targetCount: 50,
+                semanticSignals: semanticSignals
             )
 
             let visibleTwenty = Array(rankedBatch.prefix(20))

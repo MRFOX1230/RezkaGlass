@@ -528,7 +528,7 @@ public final class TinyASRVoiceSearchService: ObservableObject {
 }
 
 /// Быстрый загрузчик файлов через `URLSessionDownloadTask` (нативная скорость сети, без побайтового async-цикла на MainActor).
-private final class FastFileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+final class FastFileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private var continuation: CheckedContinuation<URL, Error>?
     private var onProgress: (@Sendable (Double) -> Void)?
     private var lastReportAt: CFAbsoluteTime = 0

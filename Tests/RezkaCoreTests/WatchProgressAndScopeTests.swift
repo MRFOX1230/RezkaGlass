@@ -325,4 +325,86 @@ struct WatchProgressAndScopeTests {
         #expect(persons[0].role == .director && persons[0].name == "Лана Вачовски")
         #expect(persons[1].role == .actor && persons[1].name == "Киану Ривз" && persons[1].photoURL != nil)
     }
+
+    @Test("Семантический Multi-Interest скоринг (EmbeddingGemma 2) и векторный MMR в RecommendationEngine")
+    func semanticEmbeddingMultiInterestRankingAndVectorMMR() {
+        let semanticText = RecommendationEngine.buildSemanticText(
+            title: "Интерстеллар",
+            originalTitle: "Interstellar",
+            year: 2014,
+            contentType: .movie,
+            genres: ["Фантастика", "Драма"],
+            tags: ["Space", "Time Travel"]
+        )
+        #expect(semanticText.contains("Интерстеллар (Interstellar)"))
+        #expect(semanticText.contains("Фильм, 2014"))
+        #expect(semanticText.contains("Space, Time Travel"))
+
+        // Два разных интереса пользователя (космос [1,0,0,0] и комедия [0,1,0,0]) + дизлайкнутый хоррор [0,0,1,0]
+        let seeds: [SemanticSeedVector] = [
+            SemanticSeedVector(title: "Интерстеллар", weight: 2.0, isNegative: false, vector: [1, 0, 0, 0]),
+            SemanticSeedVector(title: "Офис", weight: 1.8, isNegative: false, vector: [0, 1, 0, 0]),
+            SemanticSeedVector(title: "Пила", weight: 1.0, isNegative: true, vector: [0, 0, 1, 0])
+        ]
+
+        let candVectors: [String: [Float]] = [
+            "прибытие": [0.98, 0.05, 0.0, 0.15],       // Космическая драма — идеальное попадание
+            "марсианин": [0.97, 0.06, 0.0, 0.18],      // Почти дубликат Прибытия по вектору (для проверки векторного MMR)
+            "парки и зоны отдыха": [0.05, 0.96, 0.0, 0.25], // Второй интерес пользователя (ситком)
+            "астрал": [0.0, 0.0, 0.99, 0.1],           // Попадает в дизлайкнутый кластер хорроров
+            "случайный боевик": [0.0, 0.0, 0.0, 1.0]   // Ортогонален интересам
+        ]
+
+        let signals = RecommendationEngine.computeSemanticSignals(
+            candidateVectors: candVectors,
+            seedVectors: seeds
+        )
+        #expect(signals["прибытие"]!.positiveSimilarity > signals["случайный боевик"]!.positiveSimilarity)
+        #expect(signals["прибытие"]!.closestSeedTitle == "Интерстеллар")
+        #expect(signals["парки и зоны отдыха"]!.closestSeedTitle == "Офис")
+        #expect(signals["астрал"]!.negativeSimilarity > 0.95)
+
+        let poster = URL(string: "https://example.com/p.jpg")!
+        let makeCand = { (id: String, title: String) -> RecommendationCandidateInput in
+            RecommendationCandidateInput(
+                id: id,
+                title: title,
+                year: 2020,
+                posterURL: poster,
+                ratingValue: 7.8,
+                ratingText: "★ 7.8",
+                genres: ["Драма"],
+                seedId: "seed-1",
+                seedTitle: "Интерстеллар",
+                seedWeight: 1.0,
+                sourceBadge: "IMDb"
+            )
+        }
+
+        let ranked = RecommendationEngine.rankCandidates(
+            candidates: [
+                makeCand("1", "Прибытие"),
+                makeCand("2", "Марсианин"),
+                makeCand("3", "Парки и зоны отдыха"),
+                makeCand("4", "Астрал"),
+                makeCand("5", "Случайный боевик")
+            ],
+            historyInputs: [],
+            watchedIds: [],
+            watchedNormalizedTitles: [],
+            dismissedKeys: [],
+            recentlyShownKeys: [],
+            targetCount: 10,
+            deterministic: true,
+            semanticSignals: signals
+        )
+
+        #expect(ranked.count == 5)
+        // Астрал (в кластере дизлайков) должен уйти в самый конец
+        #expect(ranked.last?.normalizedKey == "астрал")
+        // Топ-2 должны быть из позитивных интересов, причём векторный MMR разводит два почти одинаковых космических фильма
+        let top2 = ranked.prefix(2).map(\.normalizedKey)
+        #expect(top2.contains("прибытие"))
+        #expect(top2.contains("парки и зоны отдыха"))
+    }
 }

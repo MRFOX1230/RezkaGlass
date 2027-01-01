@@ -12,7 +12,8 @@ let package = Package(
         .executable(name: "RezkaGlassApp", targets: ["RezkaGlassApp"])
     ],
     dependencies: [
-        .package(url: "https://github.com/cayde-6/TinyASRSwift.git", from: "0.3.0")
+        .package(url: "https://github.com/cayde-6/TinyASRSwift.git", from: "0.3.0"),
+        .package(url: "https://github.com/maralski/gemma-embed-swift.git", from: "0.4.1")
     ],
     targets: [
         .target(
@@ -51,7 +52,8 @@ let package = Package(
             dependencies: [
                 "RezkaCore",
                 "RezkaPlayer",
-                .product(name: "TinyASR", package: "TinyASRSwift")
+                .product(name: "TinyASR", package: "TinyASRSwift"),
+                .product(name: "GemmaEmbed", package: "gemma-embed-swift")
             ],
             path: "Sources/RezkaGlassApp",
             resources: [

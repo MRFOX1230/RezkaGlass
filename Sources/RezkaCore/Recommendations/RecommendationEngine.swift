@@ -121,6 +121,41 @@ public struct UserTasteProfile: Sendable {
     }
 }
 
+/// Вектор просмотренного/оценённого тайтла для построения семантического профиля (EmbeddingGemma 2).
+public struct SemanticSeedVector: Sendable {
+    public let title: String
+    public let weight: Double
+    public let isNegative: Bool
+    public let vector: [Float]
+
+    public init(title: String, weight: Double, isNegative: Bool = false, vector: [Float]) {
+        self.title = title
+        self.weight = weight
+        self.isNegative = isNegative
+        self.vector = vector
+    }
+}
+
+/// Семантический сигнал близости кандидата к профилю вкусов (вычисленный через EmbeddingGemma 2).
+public struct SemanticMatchSignal: Sendable {
+    public let positiveSimilarity: Double
+    public let negativeSimilarity: Double
+    public let closestSeedTitle: String?
+    public let vector: [Float]?
+
+    public init(
+        positiveSimilarity: Double,
+        negativeSimilarity: Double = 0,
+        closestSeedTitle: String? = nil,
+        vector: [Float]? = nil
+    ) {
+        self.positiveSimilarity = positiveSimilarity
+        self.negativeSimilarity = negativeSimilarity
+        self.closestSeedTitle = closestSeedTitle
+        self.vector = vector
+    }
+}
+
 /// Итоговая ранжированная рекомендация для отображения на Главной.
 public struct RankedRecommendation: Identifiable, Hashable, Sendable {
     public let id: String
@@ -451,6 +486,163 @@ public enum RecommendationEngine {
         }
     }
 
+    // MARK: - 2.5. Семантические эмбеддинги (EmbeddingGemma 2 Multi-Interest)
+
+    /// Формирует компактное структурированное описание тайтла для EmbeddingGemma 2.
+    /// Модель мультиязычна (RU + EN в одном пространстве), поэтому смешение русского названия и английских тегов работает нативно.
+    public static func buildSemanticText(
+        title: String,
+        originalTitle: String? = nil,
+        year: Int? = nil,
+        contentType: ContentType? = nil,
+        genres: [String] = [],
+        tags: [String] = [],
+        description: String? = nil
+    ) -> String {
+        var parts: [String] = []
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanTitle.isEmpty {
+            if let orig = originalTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !orig.isEmpty, orig.lowercased() != cleanTitle.lowercased() {
+                parts.append("\(cleanTitle) (\(orig))")
+            } else {
+                parts.append(cleanTitle)
+            }
+        }
+
+        var meta: [String] = []
+        if let ct = contentType {
+            switch ct {
+            case .movie: meta.append("Фильм")
+            case .series: meta.append("Сериал")
+            case .anime: meta.append("Аниме")
+            case .cartoon: meta.append("Мультфильм")
+            default: break
+            }
+        }
+        if let year, (1920...2035).contains(year) {
+            meta.append("\(year)")
+        }
+        if !meta.isEmpty {
+            parts.append(meta.joined(separator: ", "))
+        }
+
+        let cleanGenres = genres.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        if !cleanGenres.isEmpty {
+            parts.append("Жанры: " + cleanGenres.prefix(6).joined(separator: ", "))
+        }
+
+        let cleanTags = tags.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        if !cleanTags.isEmpty {
+            parts.append("Темы: " + cleanTags.prefix(10).joined(separator: ", "))
+        }
+
+        if let desc = description?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
+            let clipped = desc.count > 260 ? String(desc.prefix(260)) : desc
+            parts.append(clipped)
+        }
+
+        return parts.joined(separator: ". ")
+    }
+
+    /// Косинусное сходство двух векторов (поддерживает как уже L2-нормализованные, так и произвольные векторы).
+    public static func cosineSimilarity(_ a: [Float], _ b: [Float]) -> Double {
+        let count = min(a.count, b.count)
+        guard count > 0 else { return 0 }
+        var dot: Double = 0
+        var normA: Double = 0
+        var normB: Double = 0
+        for i in 0..<count {
+            let va = Double(a[i])
+            let vb = Double(b[i])
+            dot += va * vb
+            normA += va * va
+            normB += vb * vb
+        }
+        let denom = sqrt(normA) * sqrt(normB)
+        guard denom > 1e-9 else { return 0 }
+        return max(-1.0, min(1.0, dot / denom))
+    }
+
+    /// Вычисляет Multi-Interest семантические сигналы для всех кандидатов:
+    /// - Взвешенный L2-нормализованный центроид позитивных якорей (`0.45`)
+    /// - Top-3 MaxSim среди позитивных якорей (`0.55`, чтобы не размывать разные вкусы пользователя!)
+    /// - Максимальное сходство с дизлайкнутыми/брошенными тайтлами (негативный щит).
+    public static func computeSemanticSignals(
+        candidateVectors: [String: [Float]],
+        seedVectors: [SemanticSeedVector]
+    ) -> [String: SemanticMatchSignal] {
+        let positives = seedVectors.filter { !$0.isNegative && !$0.vector.isEmpty && $0.weight > 0 }
+        let negatives = seedVectors.filter { $0.isNegative && !$0.vector.isEmpty }
+        guard !positives.isEmpty, !candidateVectors.isEmpty else { return [:] }
+
+        let dim = positives[0].vector.count
+        guard dim > 0 else { return [:] }
+
+        // Строим взвешенный L2-нормализованный центроид позитивных вкусов
+        var centroid = [Double](repeating: 0, count: dim)
+        for seed in positives where seed.vector.count == dim {
+            let w = seed.weight
+            for i in 0..<dim {
+                centroid[i] += Double(seed.vector[i]) * w
+            }
+        }
+        let cNorm = sqrt(centroid.reduce(0) { $0 + $1 * $1 })
+        let centroidFloat: [Float] = cNorm > 1e-9
+            ? centroid.map { Float($0 / cNorm) }
+            : positives[0].vector
+
+        // Берём до 28 наиболее весомых позитивных якорей для быстрого Multi-Interest MaxSim
+        let topPositives = Array(positives.sorted { $0.weight > $1.weight }.prefix(28))
+
+        var out: [String: SemanticMatchSignal] = [:]
+        out.reserveCapacity(candidateVectors.count)
+
+        for (normKey, vec) in candidateVectors where vec.count == dim {
+            let centroidSim = cosineSimilarity(vec, centroidFloat)
+
+            var bestSim = -1.0
+            var bestTitle: String? = nil
+            var simScores: [Double] = []
+            simScores.reserveCapacity(topPositives.count)
+
+            for seed in topPositives where seed.vector.count == dim {
+                let s = cosineSimilarity(vec, seed.vector)
+                simScores.append(s)
+                if s > bestSim {
+                    bestSim = s
+                    bestTitle = seed.title
+                }
+            }
+
+            let topK = min(3, simScores.count)
+            let topKAvg: Double
+            if topK > 0 {
+                let sortedSims = simScores.sorted(by: >)
+                topKAvg = sortedSims.prefix(topK).reduce(0, +) / Double(topK)
+            } else {
+                topKAvg = centroidSim
+            }
+
+            let combinedPositive = 0.45 * centroidSim + 0.55 * topKAvg
+
+            var maxNegSim = 0.0
+            for neg in negatives where neg.vector.count == dim {
+                let ns = cosineSimilarity(vec, neg.vector)
+                if ns > maxNegSim { maxNegSim = ns }
+            }
+
+            out[normKey] = SemanticMatchSignal(
+                positiveSimilarity: combinedPositive,
+                negativeSimilarity: maxNegSim,
+                closestSeedTitle: bestTitle,
+                vector: vec
+            )
+        }
+
+        return out
+    }
+
     // MARK: - 3. Multi-Signal Ранжирование + MMR Диверсификация
 
     public static func rankCandidates(
@@ -465,7 +657,8 @@ public enum RecommendationEngine {
         discoveryPool: [MediaItem] = [],
         discoveryProbabilityPerSlot: Double = 1.0 / 50.0,
         targetCount: Int = 50,
-        deterministic: Bool = false
+        deterministic: Bool = false,
+        semanticSignals: [String: SemanticMatchSignal] = [:]
     ) -> [RankedRecommendation] {
         let profile = buildTasteProfile(from: historyInputs, dislikedGenreCounts: dislikedGenreCounts)
 
@@ -592,6 +785,22 @@ public enum RecommendationEngine {
             let baseScore: Double
             let isLikedRewatch: Bool
             let normalizedGenres: Set<String>
+            let semanticSignal: SemanticMatchSignal?
+            let semanticZScore: Double
+        }
+
+        // Предрасчитываем распределение семантического сходства (EmbeddingGemma 2) по текущему батчу для Z-score нормализации
+        let batchSemanticValues: [Double] = buckets.keys.compactMap { semanticSignals[$0]?.positiveSimilarity }
+        let semanticMean: Double
+        let semanticStd: Double
+        if batchSemanticValues.count >= 2 {
+            let m = batchSemanticValues.reduce(0, +) / Double(batchSemanticValues.count)
+            let variance = batchSemanticValues.reduce(0) { $0 + ($1 - m) * ($1 - m) } / Double(batchSemanticValues.count)
+            semanticMean = m
+            semanticStd = max(0.04, sqrt(variance))
+        } else {
+            semanticMean = 0.5
+            semanticStd = 0.1
         }
 
         let priorRating = 7.0
@@ -693,12 +902,37 @@ public enum RecommendationEngine {
                 }
             }
 
+            // 10. Семантическое сходство с профилем вкусов (EmbeddingGemma 2 Multi-Interest)
+            let semSignal = semanticSignals[b.normKey]
+            var semZ = 0.0
+            if let sem = semSignal {
+                if batchSemanticValues.count >= 2 {
+                    semZ = (sem.positiveSimilarity - semanticMean) / semanticStd
+                    score += max(-2.2, min(4.2, semZ * 1.65))
+                } else {
+                    // Одиночный кандидат: абсолютная шкала косинусного сходства
+                    score += max(-1.5, min(3.2, (sem.positiveSimilarity - 0.52) * 8.0))
+                }
+
+                // Негативный семантический щит: если кандидат слишком похож на дизлайкнутые/брошенные тайтлы
+                if sem.negativeSimilarity > 0.72 && sem.negativeSimilarity > sem.positiveSimilarity + 0.03 {
+                    score -= min(3.4, (sem.negativeSimilarity - 0.70) * 14.0)
+                }
+            }
+
             // Лёгкий шум для свежести при нажатии «Обновить рекомендации»
             if !deterministic {
                 score += Double.random(in: 0...0.55)
             }
 
-            return ScoredBucket(bucket: b, baseScore: score, isLikedRewatch: isLikedRewatch, normalizedGenres: normGenres)
+            return ScoredBucket(
+                bucket: b,
+                baseScore: score,
+                isLikedRewatch: isLikedRewatch,
+                normalizedGenres: normGenres,
+                semanticSignal: semSignal,
+                semanticZScore: semZ
+            )
         }
 
         // MARK: - 4. Жадный MMR-ранжировщик (максимальное качество + разнообразие выдачи)
@@ -707,6 +941,7 @@ public enum RecommendationEngine {
         var usedFranchises = Set<String>()
         var seedUsageCount: [String: Int] = [:]
         var recentGenreWindows: [Set<String>] = []
+        var recentSemanticVectors: [[Float]] = []
 
         while selected.count < targetCount && !scoredList.isEmpty {
             var bestIdx: Int? = nil
@@ -726,8 +961,18 @@ public enum RecommendationEngine {
                     }
                 }
 
-                // MMR-штраф за слишком похожие жанры с последними 2 слотами (чтобы лента была живой и разнообразной)
-                if !cand.normalizedGenres.isEmpty {
+                // Векторный MMR (EmbeddingGemma 2): разводим семантически слишком близкие тайтлы в соседних слотах
+                if let candVec = cand.semanticSignal?.vector, !recentSemanticVectors.isEmpty {
+                    var maxRecentCos = 0.0
+                    for prevVec in recentSemanticVectors.suffix(3) {
+                        let cosSim = cosineSimilarity(candVec, prevVec)
+                        if cosSim > maxRecentCos { maxRecentCos = cosSim }
+                    }
+                    if maxRecentCos >= 0.84 {
+                        adjusted -= min(2.4, (maxRecentCos - 0.80) * 12.0)
+                    }
+                } else if !cand.normalizedGenres.isEmpty {
+                    // Fallback MMR-штраф по жанрам (если эмбеддинги не активны)
                     for prevGenres in recentGenreWindows.suffix(2) where !prevGenres.isEmpty {
                         let inter = cand.normalizedGenres.intersection(prevGenres).count
                         let union = cand.normalizedGenres.union(prevGenres).count
@@ -754,6 +999,9 @@ public enum RecommendationEngine {
                 seedUsageCount[picked.bucket.bestSeedId, default: 0] += 1
             }
             recentGenreWindows.append(picked.normalizedGenres)
+            if let v = picked.semanticSignal?.vector {
+                recentSemanticVectors.append(v)
+            }
         }
 
         var ranked: [RankedRecommendation] = selected.map { s in
@@ -765,10 +1013,16 @@ public enum RecommendationEngine {
                 if b.seedIds.count >= 3 {
                     return "Точное попадание · совпало по \(b.seedIds.count) тайтлам"
                 }
+                if s.semanticZScore >= 1.15, let closest = s.semanticSignal?.closestSeedTitle, !closest.isEmpty {
+                    return "Близко по духу к «\(closest)» · AI"
+                }
                 if b.seedIds.count == 2 {
                     return "Совпало по 2 вашим тайтлам"
                 }
                 if b.isTasteDiscoveryOnly {
+                    if s.semanticZScore >= 0.65 {
+                        return "Попадание в ваш стиль · AI"
+                    }
                     if let topG = b.genres.first {
                         return "По вашему вкусу · \(topG)"
                     }
