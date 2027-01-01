@@ -230,10 +230,13 @@ struct PlayerOverlayView: View {
         let presetPart: String = {
             switch player.activePreset {
             case .off: return player.activeInterpolation == .off ? "Видео" : ""
-            case .simple2x: return "2x"
+            case .ssimSuperRes: return "SSIM"
+            case .simple2x: return "FSR 8"
+            case .fsrcnnx16: return "FSR 16"
             case .anime4kFast: return "A4K"
             case .anime4kModeA: return "A4K A"
             case .anime4kModeAA: return "A4K A+"
+            case .anime4kModeAHQ: return "A4K HQ"
             }
         }()
         let fgPart: String = {

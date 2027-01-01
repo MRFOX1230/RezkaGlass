@@ -240,49 +240,64 @@ public struct PlayerConfig: Codable, Hashable, Sendable {
 
 public enum UpscalePreset: String, Codable, CaseIterable, Identifiable, Sendable {
     case off = "off"
+    case ssimSuperRes = "ssimSuperRes"
     case simple2x = "simple2x"
+    case fsrcnnx16 = "fsrcnnx16"
     case anime4kFast = "anime4kFast"
     case anime4kModeA = "anime4kModeA"
     case anime4kModeAA = "anime4kModeAA"
+    case anime4kModeAHQ = "anime4kModeAHQ"
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
         case .off: return "Выкл (оригинал)"
-        case .simple2x: return "Simple 2x (CAS + Lanczos)"
+        case .ssimSuperRes: return "SSimSuperRes (Кино / Лёгкий)"
+        case .simple2x: return "FSRCNNX 8 (Кино 2x)"
+        case .fsrcnnx16: return "FSRCNNX 16 Ultra (Кино HQ)"
         case .anime4kFast: return "Anime 4K (Быстрый / M1)"
         case .anime4kModeA: return "Anime 4K (Режим A)"
         case .anime4kModeAA: return "Anime 4K (Режим A+A)"
+        case .anime4kModeAHQ: return "Anime 4K HQ (CNN-VL)"
         }
     }
 
     public var shortName: String {
         switch self {
         case .off: return "Выкл"
-        case .simple2x: return "Simple 2x"
+        case .ssimSuperRes: return "SSIM"
+        case .simple2x: return "FSR 8"
+        case .fsrcnnx16: return "FSR 16"
         case .anime4kFast: return "Anime 4K"
         case .anime4kModeA: return "A4K A"
         case .anime4kModeAA: return "A4K A+A"
+        case .anime4kModeAHQ: return "A4K HQ"
         }
     }
 
     public var gpuWeight: Int {
         switch self {
         case .off: return 0
-        case .simple2x: return 1
+        case .ssimSuperRes: return 1
+        case .simple2x: return 2
         case .anime4kFast: return 2
+        case .fsrcnnx16: return 3
         case .anime4kModeA: return 3
         case .anime4kModeAA: return 4
+        case .anime4kModeAHQ: return 5
         }
     }
 
     public var steppedDown: UpscalePreset {
         switch self {
+        case .anime4kModeAHQ: return .anime4kModeAA
         case .anime4kModeAA: return .anime4kModeA
         case .anime4kModeA: return .anime4kFast
         case .anime4kFast: return .simple2x
-        case .simple2x: return .off
+        case .fsrcnnx16: return .simple2x
+        case .simple2x: return .ssimSuperRes
+        case .ssimSuperRes: return .off
         case .off: return .off
         }
     }
@@ -310,6 +325,8 @@ public struct EnhancementConfig: Codable, Hashable, Sendable {
     public var experimentalVapourSynth: Bool
     public var governorEnabled: Bool
     public var maxDroppedFramesPerWindow: Int
+    public var videoSharpness: Double
+    public var videoSaturation: Double
 
     public init(
         defaultPresetsByContentType: [String: UpscalePreset] = [
@@ -321,13 +338,37 @@ public struct EnhancementConfig: Codable, Hashable, Sendable {
         frameInterpolation: InterpolationMode = .off,
         experimentalVapourSynth: Bool = false,
         governorEnabled: Bool = true,
-        maxDroppedFramesPerWindow: Int = 8
+        maxDroppedFramesPerWindow: Int = 8,
+        videoSharpness: Double = 0.0,
+        videoSaturation: Double = 0.0
     ) {
         self.defaultPresetsByContentType = defaultPresetsByContentType
         self.frameInterpolation = frameInterpolation
         self.experimentalVapourSynth = experimentalVapourSynth
         self.governorEnabled = governorEnabled
         self.maxDroppedFramesPerWindow = maxDroppedFramesPerWindow
+        self.videoSharpness = videoSharpness
+        self.videoSaturation = videoSaturation
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case defaultPresetsByContentType, frameInterpolation, experimentalVapourSynth, governorEnabled, maxDroppedFramesPerWindow, videoSharpness, videoSaturation
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.defaultPresetsByContentType = (try? container.decode([String: UpscalePreset].self, forKey: .defaultPresetsByContentType)) ?? [
+            ContentType.movie.rawValue: .simple2x,
+            ContentType.series.rawValue: .simple2x,
+            ContentType.anime.rawValue: .anime4kFast,
+            ContentType.cartoon.rawValue: .anime4kFast
+        ]
+        self.frameInterpolation = (try? container.decode(InterpolationMode.self, forKey: .frameInterpolation)) ?? .off
+        self.experimentalVapourSynth = (try? container.decode(Bool.self, forKey: .experimentalVapourSynth)) ?? false
+        self.governorEnabled = (try? container.decode(Bool.self, forKey: .governorEnabled)) ?? true
+        self.maxDroppedFramesPerWindow = (try? container.decode(Int.self, forKey: .maxDroppedFramesPerWindow)) ?? 8
+        self.videoSharpness = (try? container.decode(Double.self, forKey: .videoSharpness)) ?? 0.0
+        self.videoSaturation = (try? container.decode(Double.self, forKey: .videoSaturation)) ?? 0.0
     }
 
     public func preset(for contentType: ContentType) -> UpscalePreset {

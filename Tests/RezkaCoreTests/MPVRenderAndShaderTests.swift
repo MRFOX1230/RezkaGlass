@@ -278,7 +278,7 @@ struct MPVRenderAndShaderTests {
         engine.loadRawTarget("av://lavfi:testsrc2=size=320x180:rate=24:duration=10", autoPlay: true)
         try await Task.sleep(nanoseconds: 350_000_000)
 
-        for preset in [UpscalePreset.off, .simple2x, .anime4kFast, .anime4kModeA, .anime4kModeAA] {
+        for preset in UpscalePreset.allCases {
             engine.clearLogs()
             engine.applyEnhancement(preset: preset, interpolation: .off)
             try await Task.sleep(nanoseconds: 250_000_000)

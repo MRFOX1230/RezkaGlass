@@ -99,6 +99,8 @@ public final class MPVEngine: ObservableObject {
     private var pendingSubtitles: [SubtitleTrack] = []
     @Published public private(set) var activePreset: UpscalePreset = .simple2x
     @Published public private(set) var activeInterpolation: InterpolationMode = .off
+    @Published public private(set) var videoSharpness: Double = 0.0
+    @Published public private(set) var videoSaturation: Double = 0.0
     @Published public private(set) var telemetry: PlayerTelemetry = PlayerTelemetry()
     @Published public var governorToastMessage: String?
     @Published public private(set) var playbackFinishedEventCount: Int = 0
@@ -306,10 +308,14 @@ public final class MPVEngine: ObservableObject {
         self.config = playerConfig
         self.governor.isEnabled = enhancementConfig.governorEnabled
         self.governor.maxDroppedFramesPerWindow = enhancementConfig.maxDroppedFramesPerWindow
+        self.videoSharpness = min(max(enhancementConfig.videoSharpness, 0.0), 1.5)
+        self.videoSaturation = min(max(enhancementConfig.videoSaturation, -50.0), 50.0)
         loadLibraryIfNeeded(customPath: playerConfig.customLibMPVPath)
         if mpv != nil {
             setPropertyAsync("demuxer-max-bytes", string: "\(max(16, playerConfig.bufferSizeMiB))MiB")
             setPropertyAsync("volume-max", string: "\(playerConfig.volumeBoostMaxPercent)")
+            setPropertyAsync("sharpen", double: videoSharpness)
+            setPropertyAsync("saturation", double: videoSaturation)
         }
     }
 
@@ -1063,9 +1069,30 @@ public final class MPVEngine: ObservableObject {
         setPropertyAsync("interpolation", flag: false)
         setPropertyAsync("video-sync", string: "audio")
         setPropertyAsync("display-fps-override", double: 0.0)
+        setPropertyAsync("sharpen", double: videoSharpness)
+        setPropertyAsync("saturation", double: videoSaturation)
         syncLayerDisplayLinkState()
 
         log("Применён пресет видео: \(preset.shortName) (GLSL: \(shaderDir.glslShaders.count), scale: \(shaderDir.scale)), генерация кадров: \(interpolation.displayName)")
+    }
+
+    public func setVideoSharpness(_ value: Double) {
+        let clamped = (min(max(value, 0.0), 1.5) * 20).rounded() / 20
+        videoSharpness = clamped
+        guard mpv != nil else { return }
+        setPropertyAsync("sharpen", double: clamped)
+    }
+
+    public func setVideoSaturation(_ value: Double) {
+        let clamped = min(max(value.rounded(), -50.0), 50.0)
+        videoSaturation = clamped
+        guard mpv != nil else { return }
+        setPropertyAsync("saturation", double: clamped)
+    }
+
+    public func resetVideoPictureControls() {
+        setVideoSharpness(0.0)
+        setVideoSaturation(0.0)
     }
 
     private func detectDisplayRefreshRate() -> Double {

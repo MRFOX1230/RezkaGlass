@@ -52,6 +52,19 @@ public struct VideoEnhancementPipeline: Sendable {
                 estimatedGPULoadPercent: 8
             )
 
+        case .ssimSuperRes:
+            // Официальный igv SSimSuperRes: сверхбыстрый SSIM-апскейл без артефактов (идеален с ML 2x/3x кадрами)
+            let candidates = [
+                path("SSimSuperRes.glsl")
+            ].filter { FileManager.default.fileExists(atPath: $0) }
+            return MPVShaderDirective(
+                scale: "ewa_lanczossharp",
+                cscale: "spline36",
+                dscale: "mitchell",
+                glslShaders: candidates,
+                estimatedGPULoadPercent: 18
+            )
+
         case .simple2x:
             // Настоящий нейросетевой апскейл 2x для фильмов и сериалов (FSRCNNX 8-0-4-1 CNN на LUMA) + мягкий CAS
             let candidates = [
@@ -64,6 +77,20 @@ public struct VideoEnhancementPipeline: Sendable {
                 dscale: "mitchell",
                 glslShaders: candidates,
                 estimatedGPULoadPercent: 28
+            )
+
+        case .fsrcnnx16:
+            // Официальная 16-канальная нейросеть FSRCNNX_x2_16-0-4-1 + SSimSuperRes (эталон качества для кино и сериалов)
+            let candidates = [
+                path("FSRCNNX_x2_16-0-4-1.glsl"),
+                path("SSimSuperRes.glsl")
+            ].filter { FileManager.default.fileExists(atPath: $0) }
+            return MPVShaderDirective(
+                scale: "ewa_lanczossharp",
+                cscale: "ewa_lanczossharp",
+                dscale: "mitchell",
+                glslShaders: candidates,
+                estimatedGPULoadPercent: 52
             )
 
         case .anime4kFast:
@@ -116,6 +143,24 @@ public struct VideoEnhancementPipeline: Sendable {
                 dscale: "mitchell",
                 glslShaders: candidates,
                 estimatedGPULoadPercent: 76
+            )
+
+        case .anime4kModeAHQ:
+            // Официальный Anime4K v4 Mode A (HQ / Very Large): глубокая нейросеть CNN-VL для максимальной чёткости контуров аниме
+            let candidates = [
+                path("Anime4K_Clamp_Highlights.glsl"),
+                path("Anime4K_Restore_CNN_VL.glsl"),
+                path("Anime4K_Upscale_CNN_x2_VL.glsl"),
+                path("Anime4K_AutoDownscalePre_x2.glsl"),
+                path("Anime4K_AutoDownscalePre_x4.glsl"),
+                path("Anime4K_Upscale_CNN_x2_M.glsl")
+            ].filter { FileManager.default.fileExists(atPath: $0) }
+            return MPVShaderDirective(
+                scale: "ewa_lanczossharp",
+                cscale: "ewa_lanczossharp",
+                dscale: "mitchell",
+                glslShaders: candidates,
+                estimatedGPULoadPercent: 88
             )
         }
     }

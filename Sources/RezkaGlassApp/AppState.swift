@@ -4938,6 +4938,27 @@ public final class AppState: ObservableObject {
         player.applyEnhancement(preset: player.activePreset, interpolation: mode)
     }
 
+    public func updateVideoSharpness(_ value: Double) {
+        let clamped = (min(max(value, 0.0), 1.5) * 20).rounded() / 20
+        config.enhancements.videoSharpness = clamped
+        player.setVideoSharpness(clamped)
+        try? config.save()
+    }
+
+    public func updateVideoSaturation(_ value: Double) {
+        let clamped = min(max(value.rounded(), -50.0), 50.0)
+        config.enhancements.videoSaturation = clamped
+        player.setVideoSaturation(clamped)
+        try? config.save()
+    }
+
+    public func resetVideoPictureControls() {
+        config.enhancements.videoSharpness = 0.0
+        config.enhancements.videoSaturation = 0.0
+        player.resetVideoPictureControls()
+        try? config.save()
+    }
+
     // MARK: - Дисковый кэш рекомендаций по якорям (TTL 14 дней, бережёт лимиты HDRezka)
 
     nonisolated private static var recSeedsCacheURL: URL {
