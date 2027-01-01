@@ -124,7 +124,7 @@ public enum HDRezkaHTMLParser {
         var results: [MediaItem] = []
 
         for row in rows.dropFirst() {
-            let slice = String(row.prefix(1200))
+            let slice = String(row.prefix(1600))
             guard let href = firstMatch(in: slice, pattern: #"href="([^"]+)""#),
                   let pageURL = resolveURL(href, baseURL: baseURL),
                   let titleRaw = firstMatch(in: slice, pattern: #"class="enty"[^>]*>(.*?)</span>"#)
@@ -134,12 +134,58 @@ public enum HDRezkaHTMLParser {
             let title = cleanHTML(titleRaw)
             guard !title.isEmpty, !AntiBotDetector.isChallengePage(html: title) else { continue }
             let id = firstMatch(in: href, pattern: #"/(\d+)-"#) ?? href
-            let year = firstMatch(in: slice, pattern: #"\((\d{4})"#).flatMap(Int.init)
-            let ratingVal = firstMatch(in: slice, pattern: #"rating[^>]*>([0-9]+\.[0-9]+)"#).flatMap(Double.init)
+
+            // Извлекаем мета-блок в скобках сразу после `<span class="enty">...</span>`:
+            // например: `(Mushoku Tensei: Isekai Ittara Honki Dasu / Mushoku Tensei: Jobless Reincarnation, аниме, 2021 - ...)`
+            let metaAfterTitle: String = {
+                if let entyEnd = slice.range(of: "</span>") {
+                    let tail = String(slice[entyEnd.upperBound...])
+                    let beforeRating = tail.components(separatedBy: "<span").first ?? tail
+                    let beforeClose = beforeRating.components(separatedBy: "</a>").first ?? beforeRating
+                    return cleanHTML(beforeClose)
+                }
+                return ""
+            }()
+            let parenContent: String = {
+                if let openIdx = metaAfterTitle.firstIndex(of: "("),
+                   let closeIdx = metaAfterTitle.lastIndex(of: ")"),
+                   openIdx < closeIdx {
+                    return String(metaAfterTitle[metaAfterTitle.index(after: openIdx)..<closeIdx])
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                return metaAfterTitle
+            }()
+
+            let year = firstMatch(in: parenContent, pattern: #"\b(19\d{2}|20\d{2})\b"#).flatMap(Int.init)
+                ?? firstMatch(in: slice, pattern: #"\((\d{4})"#).flatMap(Int.init)
+
+            let originalTitle: String? = {
+                guard !parenContent.isEmpty else { return nil }
+                var parts = parenContent
+                    .components(separatedBy: ",")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                let categoryWords: Set<String> = ["аниме", "фильм", "сериал", "мультфильм", "телепередача", "шоу", "передача"]
+                // Снимаем хвостовые сегменты года («2021», «2021 - ...») и категории («аниме», «фильм», «сериал»)
+                while let last = parts.last {
+                    let lower = last.lowercased()
+                    let isYearSeg = firstMatch(in: lower, pattern: #"^(19\d{2}|20\d{2})(\s*[-–—]\s*(\d{4}|\.{3}))?$"#) != nil
+                    if isYearSeg || categoryWords.contains(lower) {
+                        parts.removeLast()
+                    } else {
+                        break
+                    }
+                }
+                let joined = parts.joined(separator: ", ").trimmingCharacters(in: .whitespacesAndNewlines)
+                return joined.isEmpty ? nil : joined
+            }()
+
+            let ratingVal = firstMatch(in: slice, pattern: #"rating[^>]*>.*?([0-9]+\.[0-9]+)"#).flatMap(Double.init)
 
             results.append(MediaItem(
                 id: id,
                 title: title,
+                originalTitle: originalTitle,
                 year: year,
                 contentType: ContentType.from(urlPath: pageURL.path),
                 pageURL: pageURL,

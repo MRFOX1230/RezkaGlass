@@ -862,9 +862,14 @@ private struct PassiveHoverOverlay: NSViewRepresentable {
 }
 
 /// Отключает горизонтальный резиновый отскок у основного вертикального `NSScrollView`,
-/// чтобы лёгкое диагональное смещение пальцев на тачпаде не дёргало страницу по горизонтали.
+/// чтобы лёгкое диагональное смещение пальцев на тачпаде не дёргало страницу по горизонтали,
+/// и при смене `scrollToTopToken` надёжно сбрасывает прокрутку `NSScrollView` строго в начало (`y = 0`).
 public struct VerticalScrollElasticityLock: NSViewRepresentable {
-    public init() {}
+    public let scrollToTopToken: AnyHashable?
+
+    public init(scrollToTopToken: AnyHashable? = nil) {
+        self.scrollToTopToken = scrollToTopToken
+    }
 
     public func makeNSView(context: Context) -> LockNSView {
         LockNSView()
@@ -872,10 +877,14 @@ public struct VerticalScrollElasticityLock: NSViewRepresentable {
 
     public func updateNSView(_ nsView: LockNSView, context: Context) {
         nsView.configureIfNeeded()
+        nsView.handleScrollToTopToken(scrollToTopToken)
     }
 
     public final class LockNSView: NSView {
         private weak var configuredSV: NSScrollView?
+        private var lastToken: AnyHashable?
+        private var hasInitializedToken = false
+        private var resetGeneration: Int = 0
 
         public override func viewDidMoveToSuperview() {
             super.viewDidMoveToSuperview()
@@ -899,6 +908,49 @@ public struct VerticalScrollElasticityLock: NSViewRepresentable {
                     return
                 }
                 cur = v.superview
+            }
+        }
+
+        func handleScrollToTopToken(_ token: AnyHashable?) {
+            guard let token else { return }
+            if !hasInitializedToken {
+                hasInitializedToken = true
+                lastToken = token
+                // При первом появлении вкладки также гарантируем старт с самого верха
+                scheduleScrollToTop()
+                return
+            }
+            if lastToken != token {
+                lastToken = token
+                scheduleScrollToTop()
+            }
+        }
+
+        private func scheduleScrollToTop() {
+            resetGeneration &+= 1
+            let gen = resetGeneration
+            performScrollToTopNow()
+            // Повторяем на следующем runloop-тике и через 50 мс после пересчёта LazyVStack нового тайтла
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.resetGeneration == gen else { return }
+                self.performScrollToTopNow()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                guard let self, self.resetGeneration == gen else { return }
+                self.performScrollToTopNow()
+            }
+        }
+
+        private func performScrollToTopNow() {
+            configureIfNeeded()
+            guard let sv = configuredSV, let docView = sv.documentView else { return }
+            let topY: CGFloat = docView.isFlipped
+                ? 0
+                : max(0, docView.bounds.height - sv.contentView.bounds.height)
+            let targetPoint = NSPoint(x: 0, y: topY)
+            if abs(sv.contentView.bounds.origin.y - topY) > 0.5 || sv.contentView.bounds.origin.x != 0 {
+                sv.contentView.scroll(to: targetPoint)
+                sv.reflectScrolledClipView(sv.contentView)
             }
         }
     }

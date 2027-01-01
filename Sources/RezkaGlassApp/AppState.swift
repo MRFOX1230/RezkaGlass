@@ -1618,17 +1618,8 @@ public final class AppState: ObservableObject {
         titleReactionsVersion += 1
 
         Task {
-            let queries = Self.buildHDRezkaSearchQueries(for: imdb)
-            let preferAnime = imdb.id.hasPrefix("al-")
-            var matched: MediaItem? = nil
-            for q in queries.prefix(3) {
-                if let results = try? await catalogClient.search(query: q, page: 1), !results.isEmpty {
-                    if let best = Self.pickBestHDRezkaMatch(for: imdb, from: results, preferAnime: preferAnime) {
-                        matched = best
-                        break
-                    }
-                }
-            }
+            let preferAnime = imdb.id.hasPrefix("al-") || imdb.contentTypeHint == .anime
+            let matched = await self.resolveHDRezkaMatch(for: imdb, preferAnime: preferAnime)
             if let matched {
                 linkIMDbTitleToRezkaItem(recTitle: imdb.title, imdbItem: imdb, rezkaItem: matched)
                 quickToggleBookmark(for: matched)
@@ -3135,7 +3126,7 @@ public final class AppState: ObservableObject {
         resolvingIMDbRecommendationId = rec.id
         let expectedAnime: Bool = {
             if let preferAnime { return preferAnime }
-            if rec.id.hasPrefix("al-") { return true }
+            if rec.id.hasPrefix("al-") || rec.contentTypeHint == .anime { return true }
             if let detail = activeDetail, tabManager.activeTabID != nil {
                 return detail.item.contentType == .anime
                     || detail.item.title.contains("[ТВ")
@@ -3147,16 +3138,7 @@ public final class AppState: ObservableObject {
         Task {
             defer { self.resolvingIMDbRecommendationId = nil }
             let queries = Self.buildHDRezkaSearchQueries(for: rec)
-            var matchedItem: MediaItem? = nil
-
-            for q in queries.prefix(4) {
-                if let results = try? await catalogClient.search(query: q, page: 1), !results.isEmpty {
-                    if let best = Self.pickBestHDRezkaMatch(for: rec, from: results, preferAnime: expectedAnime) {
-                        matchedItem = best
-                        break
-                    }
-                }
-            }
+            let matchedItem = await self.resolveHDRezkaMatch(for: rec, preferAnime: expectedAnime)
 
             if let best = matchedItem {
                 linkIMDbTitleToRezkaItem(recTitle: rec.title, imdbItem: rec, rezkaItem: best)
@@ -3170,6 +3152,68 @@ public final class AppState: ObservableObject {
                 scheduleSearch(fallbackQuery)
             }
         }
+    }
+
+    /// Двухэтапный точный подбор тайтла HDRezka по рекомендации IMDb/AniList:
+    /// 1) Сначала обращается к `/engine/ajax/search.php` (`fetchSearchSuggestions`), который возвращает ВСЕ
+    ///    оригинальные названия через `/` (`Romaji / English`) + точный год + категорию.
+    /// 2) При необходимости дополняет полнотекстовым `search(query:page:1)` и выбирает глобально лучшего кандидата.
+    private func resolveHDRezkaMatch(for rec: IMDbRecommendation, preferAnime: Bool) async -> MediaItem? {
+        let queries = Self.buildHDRezkaSearchQueries(for: rec)
+        guard !queries.isEmpty else { return nil }
+
+        var candidateOrder: [String] = []
+        var candidatesById: [String: MediaItem] = [:]
+
+        func mergeCandidates(_ items: [MediaItem]) {
+            for item in items {
+                if let existing = candidatesById[item.id] {
+                    // Сохраняем более богатые поля (originalTitle из autocomplete + posterURL/genres из search)
+                    let merged = MediaItem(
+                        id: existing.id,
+                        title: existing.title.isEmpty ? item.title : existing.title,
+                        originalTitle: existing.originalTitle ?? item.originalTitle,
+                        year: existing.year ?? item.year,
+                        country: existing.country ?? item.country,
+                        genres: existing.genres.isEmpty ? item.genres : existing.genres,
+                        contentType: existing.contentType,
+                        posterURL: existing.posterURL ?? item.posterURL,
+                        pageURL: existing.pageURL,
+                        statusBadge: existing.statusBadge ?? item.statusBadge,
+                        embeddedRatings: existing.embeddedRatings ?? item.embeddedRatings
+                    )
+                    candidatesById[item.id] = merged
+                } else {
+                    candidateOrder.append(item.id)
+                    candidatesById[item.id] = item
+                }
+            }
+        }
+
+        // Этап 1: быстрый AJAX-автокомплит HDRezka (содержит originalTitle + точный год)
+        for q in queries.prefix(3) {
+            if let suggestions = try? await catalogClient.fetchSearchSuggestions(query: q), !suggestions.isEmpty {
+                mergeCandidates(suggestions)
+                let pool = candidateOrder.compactMap { candidatesById[$0] }
+                if let confident = Self.pickBestHDRezkaMatch(for: rec, from: pool, preferAnime: preferAnime, minConfidenceScore: 120) {
+                    return confident
+                }
+            }
+        }
+
+        // Этап 2: полнотекстовый поиск HDRezka (на случай если в автокомплите не хватило топ-5 строк)
+        for q in queries.prefix(2) {
+            if let results = try? await catalogClient.search(query: q, page: 1), !results.isEmpty {
+                mergeCandidates(results)
+                let pool = candidateOrder.compactMap { candidatesById[$0] }
+                if let confident = Self.pickBestHDRezkaMatch(for: rec, from: pool, preferAnime: preferAnime, minConfidenceScore: 120) {
+                    return confident
+                }
+            }
+        }
+
+        let finalPool = candidateOrder.compactMap { candidatesById[$0] }
+        return Self.pickBestHDRezkaMatch(for: rec, from: finalPool, preferAnime: preferAnime)
     }
 
     /// Убирает суффиксы сезонов и частей (`Season 2`, `Part 2`, `2nd Season`, `Cour 2`, `[ТВ-2]`),
@@ -3192,6 +3236,38 @@ public final class AppState: ObservableObject {
         return s.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ":-–—/")))
     }
 
+    /// Извлекает номер сезона из названия рекомендации или карточки HDRezka (`[ТВ-2]`, `Season 2`, `2nd Season`, `II`).
+    private static func extractSeasonNumber(from raw: String) -> Int? {
+        let lower = raw.lowercased()
+        let patterns: [(String, Int)] = [
+            (#"\[тв[\s-]*(\d+)\]"#, 1),
+            (#"\b(\d+)(?:st|nd|rd|th)\s+season\b"#, 1),
+            (#"\bseason\s*(\d+)\b"#, 1),
+            (#"\b(\d+)\s*сезон\b"#, 1)
+        ]
+        for (p, group) in patterns {
+            if let rx = try? NSRegularExpression(pattern: p, options: [.caseInsensitive]),
+               let m = rx.firstMatch(in: lower, range: NSRange(location: 0, length: (lower as NSString).length)),
+               m.numberOfRanges > group {
+                let str = (lower as NSString).substring(with: m.range(at: group))
+                if let num = Int(str), num >= 1, num <= 20 { return num }
+            }
+        }
+        if lower.range(of: #"\bii\b"#, options: .regularExpression) != nil { return 2 }
+        if lower.range(of: #"\biii\b"#, options: .regularExpression) != nil { return 3 }
+        return nil
+    }
+
+    private static func normalizeForMatching(_ raw: String) -> String {
+        let folded = raw
+            .lowercased()
+            .replacingOccurrences(of: "ё", with: "е")
+            .replacingOccurrences(of: "['’`\"“”«»]", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "[^\\p{L}\\p{N}]+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return folded
+    }
+
     private static func buildHDRezkaSearchQueries(for rec: IMDbRecommendation) -> [String] {
         var out: [String] = []
         func appendUnique(_ raw: String) {
@@ -3205,30 +3281,28 @@ public final class AppState: ObservableObject {
         let cleanedPrimary = stripSeasonAndPartSuffixes(rec.title)
         let cleanedOrig = rec.originalTitle.map(stripSeasonAndPartSuffixes)
 
-        // 1. Оригинальное название (например, романдзи «Shinchou Yuusha» с IMDb) часто даёт 100% точное совпадение на HDRezka
+        // 1. Сначала ВСЕГДА полные очищенные названия (чтобы «The Dark Knight: Rises» не искал сначала «The Dark Knight»!)
         if let orig = cleanedOrig, !orig.isEmpty, orig.caseInsensitiveCompare(cleanedPrimary) != .orderedSame {
-            if let colonIdx = orig.firstIndex(of: ":") {
-                let prefix = String(orig[..<colonIdx])
-                if prefix.trimmingCharacters(in: .whitespaces).count >= 4 {
-                    appendUnique(prefix)
-                }
-            }
             appendUnique(orig)
         }
+        appendUnique(cleanedPrimary)
 
-        // 2. Главная часть до двоеточия (например, «Mushoku Tensei» или «Cautious Hero») + очищенное полное название
-        if let colonIdx = cleanedPrimary.firstIndex(of: ":") {
-            let prefix = String(cleanedPrimary[..<colonIdx])
-            let suffix = String(cleanedPrimary[cleanedPrimary.index(after: colonIdx)...])
+        // 2. Затем префиксы до двоеточия (если полное название слишком длинное для поиска HDRezka)
+        if let orig = cleanedOrig, let colonIdx = orig.firstIndex(of: ":") {
+            let prefix = String(orig[..<colonIdx])
             if prefix.trimmingCharacters(in: .whitespaces).count >= 4 {
                 appendUnique(prefix)
             }
-            appendUnique(cleanedPrimary)
-            if suffix.trimmingCharacters(in: .whitespaces).count >= 6 {
+        }
+        if let colonIdx = cleanedPrimary.firstIndex(of: ":") {
+            let prefix = String(cleanedPrimary[..<colonIdx])
+            if prefix.trimmingCharacters(in: .whitespaces).count >= 4 {
+                appendUnique(prefix)
+            }
+            let suffix = String(cleanedPrimary[cleanedPrimary.index(after: colonIdx)...])
+            if suffix.trimmingCharacters(in: .whitespaces).count >= 7 {
                 appendUnique(suffix)
             }
-        } else {
-            appendUnique(cleanedPrimary)
         }
 
         appendUnique(rec.title)
@@ -3238,94 +3312,157 @@ public final class AppState: ObservableObject {
     private static func pickBestHDRezkaMatch(
         for rec: IMDbRecommendation,
         from candidates: [MediaItem],
-        preferAnime: Bool
+        preferAnime: Bool,
+        minConfidenceScore: Int = 60
     ) -> MediaItem? {
         guard !candidates.isEmpty else { return nil }
-        let isAnimeRec = preferAnime || rec.id.hasPrefix("al-")
+        let isAnimeRec = preferAnime || rec.id.hasPrefix("al-") || rec.contentTypeHint == .anime
         let stopWords: Set<String> = [
             "the", "a", "an", "of", "in", "on", "to", "for", "and", "or", "at", "by", "from", "is", "are", "but", "not",
-            "season", "part", "cour", "tv", "ova", "movie", "film", "ii", "iii", "iv", "2", "3", "4"
+            "no", "ni", "wa", "wo", "ga", "de", "to", "mo", "na",
+            "season", "part", "cour", "tv", "ova", "ona", "movie", "film", "ii", "iii", "iv", "2", "3", "4"
         ]
-        let cleanedTargets = [rec.title, rec.originalTitle]
-            .compactMap { $0.map(stripSeasonAndPartSuffixes)?.lowercased() }
+
+        let rawTargets = [rec.title, rec.originalTitle]
+            .compactMap { $0 }
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let cleanedTargets = rawTargets
+            .map { normalizeForMatching(stripSeasonAndPartSuffixes($0)) }
             .filter { !$0.isEmpty }
-        let targetTokens: Set<String> = Set(
-            cleanedTargets.flatMap {
-                $0.components(separatedBy: CharacterSet.alphanumerics.inverted)
-                    .filter { $0.count >= 3 && !stopWords.contains($0) }
+        let targetTokenSets: [Set<String>] = cleanedTargets.map { t in
+            Set(t.split(separator: " ").map(String.init).filter { $0.count >= 2 && !stopWords.contains($0) })
+        }.filter { !$0.isEmpty }
+
+        let targetSeason = rawTargets.compactMap(extractSeasonNumber(from:)).first
+
+        let scored: [(item: MediaItem, score: Int, titleMatched: Bool, exactTitleMatch: Bool, yearDiff: Int?)] = candidates.enumerated().map { (idx, item) in
+            var score = max(0, 14 - idx * 2)
+
+            // Собираем ВСЕ варианты названия кандидата: русское + все алиасы из `originalTitle` через `/`
+            var itemVariants: [String] = [item.title]
+            if let orig = item.originalTitle, !orig.isEmpty {
+                itemVariants.append(contentsOf: orig.components(separatedBy: "/"))
             }
-        )
+            let normalizedVariants = itemVariants
+                .map { normalizeForMatching(stripSeasonAndPartSuffixes($0)) }
+                .filter { !$0.isEmpty }
+            let slugNormalized = normalizeForMatching(item.pageURL.deletingPathExtension().lastPathComponent)
 
-        let scored: [(item: MediaItem, score: Int, titleMatched: Bool, yearDiff: Int?)] = candidates.enumerated().map { (idx, item) in
-            var score = max(0, 16 - idx * 3)
-            let t = item.title.lowercased()
-            let orig = item.originalTitle?.lowercased() ?? ""
-            let slug = item.pageURL.lastPathComponent.lowercased()
-            let itemWords = Set(
-                "\(t) \(orig) \(slug)"
-                    .components(separatedBy: CharacterSet.alphanumerics.inverted)
-                    .filter { $0.count >= 3 }
-            )
-
+            var bestTitlePoints = 0
             var titleMatched = false
+            var exactTitleMatch = false
+
             for target in cleanedTargets {
-                if t == target || orig == target {
-                    score += 120
-                    titleMatched = true
-                } else if target.count >= 5 && (t.contains(target) || orig.contains(target)) {
-                    score += 75
-                    titleMatched = true
+                for variant in normalizedVariants {
+                    if variant == target {
+                        bestTitlePoints = max(bestTitlePoints, 160)
+                        titleMatched = true
+                        exactTitleMatch = true
+                    } else if target.count >= 6 && variant.count >= 6 && (variant.contains(target) || target.contains(variant)) {
+                        let ratio = Double(min(target.count, variant.count)) / Double(max(target.count, variant.count))
+                        if ratio >= 0.72 {
+                            bestTitlePoints = max(bestTitlePoints, 120)
+                            titleMatched = true
+                        } else if ratio >= 0.45 {
+                            bestTitlePoints = max(bestTitlePoints, 85)
+                            titleMatched = true
+                        }
+                    }
                 }
             }
 
-            if !titleMatched && !targetTokens.isEmpty {
-                // Строгое совпадение ЦЕЛЫХ слов (чтобы «hero» никогда не матчился с «heroes»!)
-                let exactWordHits = targetTokens.intersection(itemWords).count
-                let minRequiredHits = targetTokens.count >= 2 ? 2 : 1
-                if exactWordHits >= minRequiredHits {
-                    score += min(70, exactWordHits * 30)
-                    titleMatched = true
+            // Токенное совпадение (Dice coefficient) по значимым словам
+            if !exactTitleMatch && !targetTokenSets.isEmpty {
+                let variantTokenSets: [Set<String>] = (normalizedVariants + [slugNormalized]).map { v in
+                    Set(v.split(separator: " ").map(String.init).filter { $0.count >= 2 && !stopWords.contains($0) })
+                }.filter { !$0.isEmpty }
+
+                for tTokens in targetTokenSets {
+                    for vTokens in variantTokenSets {
+                        let hits = tTokens.intersection(vTokens).count
+                        guard hits > 0 else { continue }
+                        let dice = (2.0 * Double(hits)) / Double(tTokens.count + vTokens.count)
+                        let minRequired = tTokens.count >= 2 ? 2 : 1
+                        if hits >= minRequired {
+                            if dice >= 0.85 {
+                                bestTitlePoints = max(bestTitlePoints, 125)
+                                titleMatched = true
+                            } else if dice >= 0.60 {
+                                bestTitlePoints = max(bestTitlePoints, 85)
+                                titleMatched = true
+                            } else if dice >= 0.40 && hits >= 2 {
+                                bestTitlePoints = max(bestTitlePoints, 55)
+                                titleMatched = true
+                            }
+                        }
+                    }
                 }
             }
+            score += bestTitlePoints
 
+            // Категория контента (аниме / сериал / фильм / мультфильм)
             if isAnimeRec {
                 if item.contentType == .anime {
-                    score += 65
+                    score += 55
                 } else if item.contentType == .cartoon {
                     score += 10
                 } else {
-                    // Жёсткий штраф не-аниме фильмам/документалкам/сериалам, если открываем аниме
-                    score -= 90
+                    score -= 100
+                }
+            } else if let hint = rec.contentTypeHint {
+                if item.contentType == hint {
+                    score += 40
+                } else if (hint == .movie && item.contentType == .series) || (hint == .series && item.contentType == .movie) {
+                    score -= 50
+                } else {
+                    score -= 20
                 }
             }
 
+            // Совпадение номера сезона (актуально для аниме [ТВ-1]/[ТВ-2]/[ТВ-3])
+            let itemSeason = extractSeasonNumber(from: item.title) ?? item.originalTitle.flatMap(extractSeasonNumber(from:))
+            if let targetSeason {
+                if itemSeason == targetSeason {
+                    score += 35
+                } else if let itemSeason, itemSeason != targetSeason {
+                    score -= 30
+                }
+            } else if let itemSeason {
+                // Если в рекомендации сезон не указан, предпочитаем 1-й сезон ([ТВ-1]), а не 2-й/3-й
+                if itemSeason == 1 {
+                    score += 15
+                } else {
+                    score -= 20
+                }
+            }
+
+            // Строгая проверка года релиза
             var yDiff: Int? = nil
             if let recYear = rec.year, let itemYear = item.year {
                 let diff = abs(recYear - itemYear)
                 yDiff = diff
-                if diff == 0 { score += 30 }
-                else if diff == 1 { score += 15 }
-                else if diff <= 3 && isAnimeRec { score += 5 }
-                else if diff >= 5 { score -= 25 }
+                if diff == 0 { score += 40 }
+                else if diff == 1 { score += 20 }
+                else if diff == 2 { score += 5 }
+                else if diff >= 8 { score -= 95 }
+                else if diff >= 4 { score -= 55 }
+                else { score -= 15 }
             }
-            return (item, score, titleMatched, yDiff)
+
+            return (item, score, titleMatched, exactTitleMatch, yDiff)
         }
 
         guard let best = scored.max(by: { $0.score < $1.score }) else { return nil }
 
-        // Жёсткая защита от ложных срабатываний:
-        // 1) Для аниме — обязательно должно быть аниме/мультфильм (score >= 45)
-        if isAnimeRec && best.score < 45 {
+        if best.score < minConfidenceScore {
             return nil
         }
-        // 2) Если название вообще не совпало на латинице (например, карточка в поиске только на русском),
-        //    принимаем её ТОЛЬКО если это первый-второй результат поиска И год совпадает (diff <= 1),
-        //    иначе не рискуем и пробуем следующий запрос / открываем поиск.
+        if isAnimeRec && best.item.contentType != .anime && best.item.contentType != .cartoon {
+            return nil
+        }
         if !best.titleMatched {
-            let yearOK = (best.yearDiff == nil || best.yearDiff! <= 1)
-            if !yearOK || best.score < 35 {
-                return nil
-            }
+            // Без совпадения названия принимаем только при точном совпадении года (diff == 0) и высоком счёте
+            guard best.yearDiff == 0 && best.score >= 70 else { return nil }
         }
         return best.item
     }

@@ -43,6 +43,11 @@ struct TitleDetailPlayerView: View {
             ScrollView(.vertical, showsIndicators: true) {
                 if let detail = appState.activeDetail {
                     VStack(spacing: 24) {
+                        // Невидимый верхний якорь высотой 0.5pt для точного scrollTo(..., anchor: .top)
+                        Color.clear
+                            .frame(height: 0.5)
+                            .id(topAnchorID)
+
                         // 1–2. Шапка тайтла + описание поверх плавно затухающего постера
                         ZStack(alignment: .top) {
                             posterWashBackdrop(posterURL: detail.item.posterURL, title: detail.item.title)
@@ -60,7 +65,7 @@ struct TitleDetailPlayerView: View {
                             .frame(maxWidth: 1240, alignment: .leading)
                             .frame(maxWidth: .infinity)
                         }
-                        .id(topAnchorID)
+                        .padding(.top, -24)
 
                         // 3. Выбор озвучки (+ таблица популярности) и сезона (ПЕРЕД плеером)
                         dubbingAndSeasonBlock(detail)
@@ -248,7 +253,7 @@ struct TitleDetailPlayerView: View {
                     }
                     .frame(width: viewportW, alignment: .top)
                     .background(
-                        VerticalScrollElasticityLock()
+                        VerticalScrollElasticityLock(scrollToTopToken: tabManager.activeTabID)
                             .frame(width: 0, height: 0)
                             .allowsHitTesting(false)
                     )

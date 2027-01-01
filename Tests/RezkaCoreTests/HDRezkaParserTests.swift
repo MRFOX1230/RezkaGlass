@@ -523,4 +523,28 @@ struct HDRezkaParserTests {
         #expect(GenreOption.resolveSlug(forRussianTitle: "Мелодрама", contentType: .anime) == "romance")
         #expect(GenreOption.resolveSlug(forRussianTitle: "Сёнэн", contentType: .anime) == "shounen")
     }
+
+    @Test("Parses HDRezka ajax search suggestions with originalTitle aliases, year range and rating")
+    func parsesAjaxSearchSuggestionsWithOriginalTitles() {
+        let baseURL = URL(string: "https://hdrezka.mn")!
+        let html = """
+        <ul class="b-search__section_list">
+          <li><a href="https://hdrezka.mn/animation/adventures/36797-reinkarnaciya-bezrabotnogo-tv-1-2021.html"><span class="enty">Реинкарнация безработного [ТВ-1]</span> (Mushoku Tensei: Isekai Ittara Honki Dasu / Mushoku Tensei: Jobless Reincarnation, аниме, 2021)<span class="rating"><i class="hd-tooltip rating-green-string">8.24</i></span></a></li>
+          <li><a href="https://hdrezka.mn/animation/adventures/90825-reinkarnaciya-bezrabotnogo-tv-3-2026.html"><span class="enty">Реинкарнация безработного [ТВ-3]</span> (Mushoku Tensei: Isekai Ittara Honki Dasu 3 / Mushoku Tensei: Jobless Reincarnation 3, аниме, 2026 - ...)<span class="rating"><i>8.12</i></span></a></li>
+          <li><a href="https://hdrezka.mn/films/crime/100-brat-1997.html"><span class="enty">Брат</span> (фильм, 1997)</a></li>
+        </ul>
+        """
+        let items = HDRezkaHTMLParser.parseSearchSuggestions(from: html, baseURL: baseURL)
+        #expect(items.count == 3)
+        #expect(items[0].id == "36797")
+        #expect(items[0].year == 2021)
+        #expect(items[0].originalTitle == "Mushoku Tensei: Isekai Ittara Honki Dasu / Mushoku Tensei: Jobless Reincarnation")
+        #expect(items[0].embeddedRatings?.kinopoisk?.value == 8.24)
+        #expect(items[1].id == "90825")
+        #expect(items[1].year == 2026)
+        #expect(items[1].originalTitle?.contains("Jobless Reincarnation 3") == true)
+        #expect(items[2].id == "100")
+        #expect(items[2].year == 1997)
+        #expect(items[2].originalTitle == nil)
+    }
 }
