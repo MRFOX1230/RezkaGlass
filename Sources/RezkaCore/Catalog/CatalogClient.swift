@@ -197,6 +197,33 @@ public actor CatalogClient {
         return try? credentialStore.load(account: scope.keychainUserAgentAccount)
     }
 
+    /// Результат клиентской проверки требований HDRezka к паролю при регистрации.
+    public struct RegistrationPasswordChecks: Equatable, Sendable {
+        public let hasMinLength: Bool
+        public let hasLowerAndUpper: Bool
+        public let hasDigit: Bool
+        public let hasSpecialChar: Bool
+
+        public var isValid: Bool {
+            hasMinLength && hasLowerAndUpper && hasDigit && hasSpecialChar
+        }
+    }
+
+    public static func validateRegistrationPassword(_ password: String) -> RegistrationPasswordChecks {
+        let hasMinLength = password.count >= 8
+        let hasLower = password.rangeOfCharacter(from: .lowercaseLetters) != nil
+        let hasUpper = password.rangeOfCharacter(from: .uppercaseLetters) != nil
+        let hasDigit = password.rangeOfCharacter(from: .decimalDigits) != nil
+        let allowedAlnum = CharacterSet.alphanumerics
+        let hasSpecialChar = password.unicodeScalars.contains { !allowedAlnum.contains($0) && !CharacterSet.whitespacesAndNewlines.contains($0) }
+        return RegistrationPasswordChecks(
+            hasMinLength: hasMinLength,
+            hasLowerAndUpper: hasLower && hasUpper,
+            hasDigit: hasDigit,
+            hasSpecialChar: hasSpecialChar
+        )
+    }
+
     /// Saves cookies and User-Agent captured from the in-app `WKWebView`
     /// into the `(account, mirror)` Keychain scope.
     public func saveWebSession(cookieHeader: String, userAgent: String?) throws {
@@ -211,23 +238,83 @@ public actor CatalogClient {
         self.accessBlockedUntil = nil
     }
 
-    public func logout() throws {
-        if let logoutURL = URL(string: "/logout/", relativeTo: config.resolvedBaseURL)?.absoluteURL {
-            let req = makeRequest(url: logoutURL, method: "GET")
-            Task { [session] in _ = try? await session.data(for: req) }
+    /// Мягко объединяет защитные cookies (Anubis / Cloudflare / PHPSESSID) с существующими в Keychain,
+    /// при необходимости очищая устаревшие auth-cookies (`dle_user_id`, `dle_password`, `dle_hash`).
+    public func mergeAntiBotCookies(cookieHeader: String, userAgent: String?, stripAuthCookies: Bool = false) throws {
+        var merged = parseCookieHeaderMap(storedCookieHeader() ?? "")
+        if stripAuthCookies {
+            merged.removeValue(forKey: "dle_user_id")
+            merged.removeValue(forKey: "dle_password")
+            merged.removeValue(forKey: "dle_hash")
         }
-        if let cookies = HTTPCookieStorage.shared.cookies(for: config.resolvedBaseURL) {
-            for c in cookies {
-                HTTPCookieStorage.shared.deleteCookie(c)
+        let incoming = parseCookieHeaderMap(cookieHeader)
+        for (k, v) in incoming {
+            if stripAuthCookies && (k == "dle_user_id" || k == "dle_password" || k == "dle_hash") {
+                continue
             }
+            merged[k] = v
         }
+        let serialized = serializeCookieMap(merged)
+        try saveWebSession(cookieHeader: serialized, userAgent: userAgent)
+    }
+
+    public func logout() async throws {
+        // 1. Отправляем GET /logout/ в изолированной ephemeral-сессии, чтобы ответ сервера
+        //    гарантированно НЕ записал старые или новые PHPSESSID обратно в HTTPCookieStorage.shared!
+        if let logoutURL = URL(string: "/logout/", relativeTo: config.resolvedBaseURL)?.absoluteURL {
+            var req = makeRequest(url: logoutURL, method: "GET")
+            req.timeoutInterval = 3.5
+            let ephemeralCfg = URLSessionConfiguration.ephemeral
+            ephemeralCfg.httpShouldSetCookies = false
+            ephemeralCfg.httpCookieAcceptPolicy = .never
+            ephemeralCfg.timeoutIntervalForRequest = 3.5
+            if config.proxy.enabled {
+                ephemeralCfg.connectionProxyDictionary = Self.proxyDictionary(from: config.proxy)
+            }
+            let ephemeralSession = URLSession(configuration: ephemeralCfg)
+            _ = try? await ephemeralSession.data(for: req)
+            ephemeralSession.finishTasksAndInvalidate()
+        }
+
+        // 2. Тщательно очищаем все куки текущего зеркала и смежных доменов HDRezka из HTTPCookieStorage.shared
+        clearMirrorCookiesFromSharedStorage(for: config.resolvedBaseURL, includeSessionCookie: true)
+
+        // 3. Удаляем сохранённую сессию из Keychain и пересоздаём URLSession
         let scope = config.currentScope
         try credentialStore.delete(account: scope.keychainCookieAccount)
         try credentialStore.delete(account: scope.keychainUserAgentAccount)
+        self.accessBlockedUntil = nil
+        self.session = Self.makeSession(from: config)
+    }
+
+    private func clearMirrorCookiesFromSharedStorage(for baseURL: URL, includeSessionCookie: Bool) {
+        let authAndSessionNames: Set<String> = includeSessionCookie
+            ? ["dle_user_id", "dle_password", "dle_hash", "PHPSESSID"]
+            : ["dle_user_id", "dle_password", "dle_hash"]
+
+        let targetHost = (baseURL.host ?? "")
+            .lowercased()
+            .replacingOccurrences(of: "www.", with: "")
+
+        if let allCookies = HTTPCookieStorage.shared.cookies {
+            for c in allCookies {
+                let domain = c.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                let matchesMirror = !targetHost.isEmpty
+                    && (domain == targetHost || targetHost.hasSuffix(".\(domain)") || domain.hasSuffix(targetHost))
+                let matchesRezka = domain.contains("rezka")
+                if includeSessionCookie {
+                    if matchesMirror || matchesRezka {
+                        HTTPCookieStorage.shared.deleteCookie(c)
+                    }
+                } else if (matchesMirror || matchesRezka) && authAndSessionNames.contains(c.name) {
+                    HTTPCookieStorage.shared.deleteCookie(c)
+                }
+            }
+        }
     }
 
     /// Прямой вход в аккаунт HDRezka по Email/логину и паролю (`POST /ajax/login/`) строго внутри приложения.
-    /// Сохраняет выданные cookies (`dle_user_id`, `dle_password`, `PHPSESSID` + существующий `cf_clearance`)
+    /// Сохраняет выданные cookies (`dle_user_id`, `dle_password`, `PHPSESSID` + существующий `cf_clearance`/Anubis)
     /// в локальный изолированный `KeychainStore` и прокидывает их в `CatalogClient` и `libmpv`.
     @discardableResult
     public func loginDirect(loginName: String, password: String) async throws -> String {
@@ -235,12 +322,41 @@ public actor CatalogClient {
         guard !trimmedLogin.isEmpty, !password.isEmpty else {
             throw CatalogClientError.siteMessage("Введите логин (или Email) и пароль.")
         }
+        return try await performLoginDirectAttempt(
+            trimmedLogin: trimmedLogin,
+            password: password,
+            resetPHPSession: false,
+            allowRetryOnAlreadyAuthorized: true
+        )
+    }
 
+    private func performLoginDirectAttempt(
+        trimmedLogin: String,
+        password: String,
+        resetPHPSession: Bool,
+        allowRetryOnAlreadyAuthorized: Bool
+    ) async throws -> String {
         let base = config.resolvedBaseURL
-        // Предварительный лёгкий запрос главной страницы для получения начального PHPSESSID, если cookies ещё пусты
+        // Всегда вычищаем устаревшие auth-куки перед входом, чтобы сервер не отвечал «сперва выйдите из аккаунта»
+        clearMirrorCookiesFromSharedStorage(for: base, includeSessionCookie: resetPHPSession)
+
         var collectedCookies: [String: String] = parseCookieHeaderMap(storedCookieHeader() ?? "")
+        collectedCookies.removeValue(forKey: "dle_user_id")
+        collectedCookies.removeValue(forKey: "dle_password")
+        collectedCookies.removeValue(forKey: "dle_hash")
+        if resetPHPSession {
+            collectedCookies.removeValue(forKey: "PHPSESSID")
+        }
+
+        // Предварительный лёгкий запрос главной страницы для получения свежего PHPSESSID, если его нет
         if collectedCookies["PHPSESSID"] == nil {
-            let preReq = makeRequest(url: base, method: "GET")
+            var preReq = makeRequest(url: base, method: "GET")
+            preReq.httpShouldHandleCookies = false
+            if !collectedCookies.isEmpty {
+                preReq.setValue(serializeCookieMap(collectedCookies), forHTTPHeaderField: "Cookie")
+            } else {
+                preReq.setValue(nil, forHTTPHeaderField: "Cookie")
+            }
             if let (preData, preResp) = try? await performGated(preReq, retryGETOnTimeout: true),
                let preHTTP = preResp as? HTTPURLResponse {
                 let preHTML = String(data: preData, encoding: .utf8) ?? ""
@@ -248,6 +364,9 @@ public actor CatalogClient {
                     throw CatalogClientError.antiBotChallenge(url: base)
                 }
                 mergeResponseCookies(from: preHTTP, for: base, into: &collectedCookies)
+                collectedCookies.removeValue(forKey: "dle_user_id")
+                collectedCookies.removeValue(forKey: "dle_password")
+                collectedCookies.removeValue(forKey: "dle_hash")
             }
         }
 
@@ -257,11 +376,17 @@ public actor CatalogClient {
 
         var request = makeRequest(url: loginURL, method: "POST")
         request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.httpShouldHandleCookies = false
         request.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
         request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
         request.setValue("application/json, text/javascript, */*; q=0.01", forHTTPHeaderField: "Accept")
+        if let loginReferer = URL(string: "/login/", relativeTo: base)?.absoluteString {
+            request.setValue(loginReferer, forHTTPHeaderField: "Referer")
+        }
         if !collectedCookies.isEmpty {
             request.setValue(serializeCookieMap(collectedCookies), forHTTPHeaderField: "Cookie")
+        } else {
+            request.setValue(nil, forHTTPHeaderField: "Cookie")
         }
         let body = [
             "login_name=\(urlEncode(trimmedLogin))",
@@ -281,18 +406,30 @@ public actor CatalogClient {
         }
 
         mergeResponseCookies(from: http, for: base, into: &collectedCookies)
-        if let jarCookies = HTTPCookieStorage.shared.cookies(for: base) {
-            for c in jarCookies where !c.value.isEmpty && c.value != "deleted" {
-                collectedCookies[c.name] = c.value
-            }
-        }
 
         let json = (try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)) as? [String: Any]
         let successFlag = (json?["success"] as? Bool) == true
         let hasAuthCookies = (collectedCookies["dle_user_id"]?.isEmpty == false) && (collectedCookies["dle_password"]?.isEmpty == false)
 
         guard successFlag || hasAuthCookies else {
-            let serverMsg = (json?["message"] as? String).map(HDRezkaHTMLParser.cleanHTML)
+            let hasLoggedEmail = (json?["logged_email"] as? String)?.isEmpty == false
+            let serverMsg = Self.parseRegistrationErrorMessage(from: json)
+            let lowerMsg = (serverMsg ?? "").lowercased()
+            let isAlreadyLoggedInError = hasLoggedEmail
+                || lowerMsg.contains("выйти из аккаунта")
+                || lowerMsg.contains("выйдите из аккаунта")
+                || lowerMsg.contains("уже авторизован")
+                || lowerMsg.contains("already authorized")
+
+            if allowRetryOnAlreadyAuthorized && isAlreadyLoggedInError {
+                return try await performLoginDirectAttempt(
+                    trimmedLogin: trimmedLogin,
+                    password: password,
+                    resetPHPSession: true,
+                    allowRetryOnAlreadyAuthorized: false
+                )
+            }
+
             let cleanMsg = (serverMsg?.isEmpty == false)
                 ? serverMsg!
                 : "Не удалось войти. Проверьте логин/Email и пароль."
@@ -302,6 +439,227 @@ public actor CatalogClient {
         let finalCookieHeader = serializeCookieMap(collectedCookies)
         try saveWebSession(cookieHeader: finalCookieHeader, userAgent: nil)
         return finalCookieHeader
+    }
+
+    // MARK: - Регистрация аккаунта HDRezka (`POST /ajax/registration/`, шаги 1 → 2 → 3)
+
+    /// Шаг 1 + Шаг 2 регистрации на HDRezka: проверяет Email/пароль и отправляет 6-значный код подтверждения на почту.
+    public func registerStart(email: String, password: String) async throws {
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedEmail.contains("@"), trimmedEmail.contains(".") else {
+            throw CatalogClientError.siteMessage("Введите корректный адрес электронной почты.")
+        }
+        let checks = Self.validateRegistrationPassword(password)
+        guard checks.isValid else {
+            throw CatalogClientError.siteMessage("Пароль должен содержать минимум 8 символов, строчные и заглавные буквы, цифру и спецсимвол.")
+        }
+
+        let base = config.resolvedBaseURL
+        var cookies = try await prepareRegistrationCookies(for: base)
+
+        // Шаг 1: проверка email, пароля и правил
+        let step1 = try await postRegistrationStep(
+            base: base,
+            step: 1,
+            email: trimmedEmail,
+            password: password,
+            verifyCode: nil,
+            cookies: &cookies
+        )
+        guard (step1["success"] as? Bool) == true else {
+            let msg = Self.parseRegistrationErrorMessage(from: step1)
+                ?? "Не удалось проверить данные регистрации. Попробуйте ещё раз."
+            throw CatalogClientError.siteMessage(msg)
+        }
+
+        // Шаг 2: отправка 6-значного OTP-кода на почту
+        let step2 = try await postRegistrationStep(
+            base: base,
+            step: 2,
+            email: trimmedEmail,
+            password: password,
+            verifyCode: nil,
+            cookies: &cookies
+        )
+        let step2Error = Self.parseRegistrationErrorMessage(from: step2)
+        guard (step2["success"] as? Bool) == true && (step2Error == nil || step2Error?.isEmpty == true) else {
+            throw CatalogClientError.siteMessage(step2Error ?? "Не удалось отправить код подтверждения на почту.")
+        }
+
+        // Сохраняем обновлённый PHPSESSID, чтобы шаг 3 выполнился в той же серверной сессии
+        let serialized = serializeCookieMap(cookies)
+        if !serialized.isEmpty {
+            try? saveWebSession(cookieHeader: serialized, userAgent: nil)
+        }
+    }
+
+    /// Повторная отправка 6-значного кода подтверждения (`step=2`).
+    public func registerResendCode(email: String, password: String) async throws {
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = config.resolvedBaseURL
+        var cookies = try await prepareRegistrationCookies(for: base)
+
+        let step2 = try await postRegistrationStep(
+            base: base,
+            step: 2,
+            email: trimmedEmail,
+            password: password,
+            verifyCode: nil,
+            cookies: &cookies
+        )
+        let step2Error = Self.parseRegistrationErrorMessage(from: step2)
+        guard (step2["success"] as? Bool) == true && (step2Error == nil || step2Error?.isEmpty == true) else {
+            throw CatalogClientError.siteMessage(step2Error ?? "Не удалось повторно отправить код подтверждения.")
+        }
+    }
+
+    /// Шаг 3 регистрации: подтверждает 6-значный код из письма, создаёт аккаунт и авторизует сессию.
+    @discardableResult
+    public func registerVerifyCode(email: String, password: String, code: String) async throws -> String {
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        let digitsOnly = code.filter(\.isNumber)
+        guard digitsOnly.count == 6 else {
+            throw CatalogClientError.siteMessage("Введите 6-значный код подтверждения из письма.")
+        }
+
+        let base = config.resolvedBaseURL
+        var cookies = try await prepareRegistrationCookies(for: base)
+
+        let step3 = try await postRegistrationStep(
+            base: base,
+            step: 3,
+            email: trimmedEmail,
+            password: password,
+            verifyCode: digitsOnly,
+            cookies: &cookies
+        )
+
+        guard (step3["success"] as? Bool) == true else {
+            let msg = Self.parseRegistrationErrorMessage(from: step3)
+                ?? "Неверный код подтверждения. Проверьте письмо и попробуйте снова."
+            throw CatalogClientError.siteMessage(msg)
+        }
+
+        let hasAuthCookies = (cookies["dle_user_id"]?.isEmpty == false) && (cookies["dle_password"]?.isEmpty == false)
+        if hasAuthCookies {
+            let finalCookieHeader = serializeCookieMap(cookies)
+            try saveWebSession(cookieHeader: finalCookieHeader, userAgent: nil)
+            return finalCookieHeader
+        }
+
+        // Если шаг 3 создал аккаунт, но не выставил DLE-куки напрямую — сразу выполняем прямой вход
+        return try await loginDirect(loginName: trimmedEmail, password: password)
+    }
+
+    private func prepareRegistrationCookies(for base: URL) async throws -> [String: String] {
+        clearMirrorCookiesFromSharedStorage(for: base, includeSessionCookie: false)
+        var collectedCookies = parseCookieHeaderMap(storedCookieHeader() ?? "")
+        collectedCookies.removeValue(forKey: "dle_user_id")
+        collectedCookies.removeValue(forKey: "dle_password")
+        collectedCookies.removeValue(forKey: "dle_hash")
+
+        if collectedCookies["PHPSESSID"] == nil,
+           let regPageURL = URL(string: "/registration/", relativeTo: base)?.absoluteURL {
+            var preReq = makeRequest(url: regPageURL, method: "GET")
+            preReq.httpShouldHandleCookies = false
+            if !collectedCookies.isEmpty {
+                preReq.setValue(serializeCookieMap(collectedCookies), forHTTPHeaderField: "Cookie")
+            } else {
+                preReq.setValue(nil, forHTTPHeaderField: "Cookie")
+            }
+            if let (preData, preResp) = try? await performGated(preReq, retryGETOnTimeout: true),
+               let preHTTP = preResp as? HTTPURLResponse {
+                let preHTML = String(data: preData, encoding: .utf8) ?? ""
+                if AntiBotDetector.isChallengePage(html: preHTML, statusCode: preHTTP.statusCode) {
+                    throw CatalogClientError.antiBotChallenge(url: base)
+                }
+                mergeResponseCookies(from: preHTTP, for: base, into: &collectedCookies)
+            }
+        }
+        return collectedCookies
+    }
+
+    private func postRegistrationStep(
+        base: URL,
+        step: Int,
+        email: String,
+        password: String,
+        verifyCode: String?,
+        cookies: inout [String: String]
+    ) async throws -> [String: Any] {
+        guard let regURL = URL(string: "/ajax/registration/", relativeTo: base)?.absoluteURL else {
+            throw CatalogClientError.invalidURL
+        }
+        var request = makeRequest(url: regURL, method: "POST")
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.httpShouldHandleCookies = false
+        request.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
+        request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
+        request.setValue("application/json, text/javascript, */*; q=0.01", forHTTPHeaderField: "Accept")
+        if let regReferer = URL(string: "/registration/", relativeTo: base)?.absoluteString {
+            request.setValue(regReferer, forHTTPHeaderField: "Referer")
+        }
+        if !cookies.isEmpty {
+            request.setValue(serializeCookieMap(cookies), forHTTPHeaderField: "Cookie")
+        } else {
+            request.setValue(nil, forHTTPHeaderField: "Cookie")
+        }
+
+        var params = [
+            "step=\(step)",
+            "email=\(urlEncode(email))",
+            "password=\(urlEncode(password))",
+            "rules=1"
+        ]
+        if let verifyCode {
+            params.append("verify_code=\(urlEncode(verifyCode))")
+        }
+        request.httpBody = params.joined(separator: "&").data(using: .utf8)
+
+        let (data, response) = try await performGated(request, retryGETOnTimeout: false)
+        guard let http = response as? HTTPURLResponse else {
+            throw CatalogClientError.networkFailure("Некорректный ответ зеркала при регистрации")
+        }
+
+        let rawText = String(data: data, encoding: .utf8) ?? ""
+        if AntiBotDetector.isChallengePage(html: rawText, statusCode: http.statusCode) {
+            throw CatalogClientError.antiBotChallenge(url: base)
+        }
+
+        mergeResponseCookies(from: http, for: base, into: &cookies)
+
+        if http.statusCode == 404 {
+            throw CatalogClientError.siteMessage("Это зеркало не поддерживает прямую регистрацию. Попробуйте другое зеркало (например, rezka.fi или hdrezka.cm).")
+        }
+
+        guard let json = (try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)) as? [String: Any] else {
+            throw CatalogClientError.siteMessage("Зеркало вернуло неожиданный ответ при регистрации (HTTP \(http.statusCode)). Попробуйте другое зеркало.")
+        }
+        return json
+    }
+
+    public static func parseRegistrationErrorMessage(from json: [String: Any]?) -> String? {
+        guard let raw = json?["message"] else { return nil }
+        if let dict = raw as? [String: Any] {
+            for key in ["email", "login_name", "password", "login_password", "verify_code", "code", "rules"] {
+                if let text = dict[key] as? String {
+                    let cleaned = HDRezkaHTMLParser.cleanHTML(text)
+                    if !cleaned.isEmpty { return cleaned }
+                }
+            }
+            for value in dict.values {
+                if let text = value as? String {
+                    let cleaned = HDRezkaHTMLParser.cleanHTML(text)
+                    if !cleaned.isEmpty { return cleaned }
+                }
+            }
+            return nil
+        }
+        if let str = raw as? String {
+            let cleaned = HDRezkaHTMLParser.cleanHTML(str)
+            return cleaned.isEmpty ? nil : cleaned
+        }
+        return nil
     }
 
     private func parseCookieHeaderMap(_ header: String) -> [String: String] {
@@ -1384,9 +1742,15 @@ public actor CatalogClient {
         return proxyDict
     }
 
+    private static let formURLEncodeAllowed = CharacterSet(
+        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~"
+    )
+
+    public static func formURLEncode(_ str: String) -> String {
+        str.addingPercentEncoding(withAllowedCharacters: formURLEncodeAllowed) ?? str
+    }
+
     private func urlEncode(_ str: String) -> String {
-        var allowed = CharacterSet.urlQueryAllowed
-        allowed.remove(charactersIn: "&+=?")
-        return str.addingPercentEncoding(withAllowedCharacters: allowed) ?? str
+        Self.formURLEncode(str)
     }
 }

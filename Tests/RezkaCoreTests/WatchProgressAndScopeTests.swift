@@ -252,4 +252,37 @@ struct WatchProgressAndScopeTests {
         #expect(offlineDetail238.activeDubbingId == "238")
         #expect(offlineDetail238.seasons.first?.episodes.count == 1)
     }
+
+    @Test("Регистрация HDRezka: проверка требований к паролю и парсинг ошибок сервера")
+    func registrationPasswordAndErrorParsing() {
+        let weak = CatalogClient.validateRegistrationPassword("short1")
+        #expect(weak.hasMinLength == false)
+        #expect(weak.hasLowerAndUpper == false)
+        #expect(weak.hasDigit == true)
+        #expect(weak.hasSpecialChar == false)
+        #expect(weak.isValid == false)
+
+        let strong = CatalogClient.validateRegistrationPassword("Rezka2027!")
+        #expect(strong.hasMinLength == true)
+        #expect(strong.hasLowerAndUpper == true)
+        #expect(strong.hasDigit == true)
+        #expect(strong.hasSpecialChar == true)
+        #expect(strong.isValid == true)
+
+        let dictError: [String: Any] = [
+            "success": false,
+            "message": ["email": "Этот Email уже зарегистрирован."]
+        ]
+        #expect(CatalogClient.parseRegistrationErrorMessage(from: dictError) == "Этот Email уже зарегистрирован.")
+
+        let htmlListError: [String: Any] = [
+            "success": false,
+            "message": "<ul><li>Неверный код подтверждения</li></ul>"
+        ]
+        #expect(CatalogClient.parseRegistrationErrorMessage(from: htmlListError) == "Неверный код подтверждения")
+
+        // Спецсимволы в пароле и email должны строго экранироваться по RFC 3986 (как encodeURIComponent)
+        let encodedPass = CatalogClient.formURLEncode("Ab1!@#$%^&*+=?/")
+        #expect(encodedPass == "Ab1%21%40%23%24%25%5E%26%2A%2B%3D%3F%2F")
+    }
 }

@@ -102,9 +102,23 @@ public final class AppState: ObservableObject {
     @Published public private(set) var ratingsVersion: Int = 0
 
     // Стартовый экран входа (при первом запуске или по запросу) и встроенный WKWebView антибота
+    public enum RegistrationStep: Equatable {
+        case credentials
+        case verifyCode
+    }
+
     @Published public var showFirstLaunchAuth: Bool = false
     @Published public var isLoggingInDirect: Bool = false
     @Published public var directLoginError: String?
+    @Published public var isSolvingMirrorChallenge: Bool = false
+    @Published public var authProgressText: String?
+    @Published public var isRegistering: Bool = false
+    @Published public var registrationError: String?
+    @Published public var registrationStep: RegistrationStep = .credentials
+    @Published public var registrationPendingEmail: String = ""
+    @Published public var registrationPendingPassword: String = ""
+    @Published public var registrationResendCooldown: Int = 0
+    private var registrationCooldownTask: Task<Void, Never>?
     @Published public var isProbingMirrors: Bool = false
     @Published public var discoveredWorkingMirrors: [String] = []
     @Published public var accountNickname: String?
@@ -1138,6 +1152,72 @@ public final class AppState: ObservableObject {
         }
     }
 
+    /// Автоматически проходит Anubis / Cloudflare JS-проверку на зеркале HDRezka в скрытом `WKWebView`.
+    /// Возвращает `true`, если получена чистая сессия и можно повторять запрос без показа окна пользователю.
+    @discardableResult
+    public func solveMirrorChallengeSilently(for targetURL: URL, force: Bool = false) async -> Bool {
+        isSolvingMirrorChallenge = true
+        defer { isSolvingMirrorChallenge = false }
+
+        let outcome = await SilentHDRezkaChallengeSolver.shared.solveIfNeeded(targetURL: targetURL, force: force)
+        switch outcome {
+        case .solved(let session):
+            if let redirected = session.resolvedMirrorURL,
+               let newHost = redirected.host?.lowercased().replacingOccurrences(of: "www.", with: ""),
+               newHost != config.mirror.currentScope.mirrorHost.lowercased().replacingOccurrences(of: "www.", with: "") {
+                if applyMirrorAddress(redirected.absoluteString) {
+                    await catalogClient.updateConfig(config.mirror)
+                }
+            }
+            try? await catalogClient.mergeAntiBotCookies(
+                cookieHeader: session.cookieHeader,
+                userAgent: session.userAgent,
+                stripAuthCookies: !isAuthenticated
+            )
+            await syncPosterCacheHeaders()
+            self.hasMirrorSessionCookies = await catalogClient.hasAnySessionCookies()
+            self.antiBotChallengeURL = nil
+            return true
+        case .captchaRequired, .failed:
+            return false
+        }
+    }
+
+    /// Фоновая подготовка зеркала при открытии экрана авторизации: проверяет доступность и при необходимости
+    /// тихо проходит Anubis / Cloudflare в скрытом `WKWebView`, чтобы вход сработал с первой попытки.
+    public func prepareAuthScreenMirror() async {
+        guard !isAuthenticated else { return }
+        await checkMirrorConnection()
+    }
+
+    private func finishSuccessfulAuthentication() async {
+        await syncPosterCacheHeaders()
+        self.isAuthenticated = await catalogClient.isAuthenticated()
+        self.hasMirrorSessionCookies = await catalogClient.hasAnySessionCookies()
+        self.config.onboardingCompleted = true
+        try? self.config.save()
+        self.antiBotChallengeURL = nil
+        self.statusBanner = nil
+        self.streamDiagnosis = nil
+        self.directLoginError = nil
+        self.registrationError = nil
+        self.resetRegistrationFlow()
+        self.showFirstLaunchAuth = false
+
+        await refreshAccountProfile()
+        await refreshContinueWatching()
+        await refreshCatalog()
+        await refreshWatchHistory(force: true)
+        self.refreshPersonalizedRecommendations(force: true)
+        self.startRecommendationsAutoRefreshSchedule()
+        await flushOfflineProgressQueue()
+
+        if let session = tabManager.activeTab {
+            detailCache.removeValue(forKey: session.titleId)
+            rehydrateActiveTab(session)
+        }
+    }
+
     public func performDirectLogin(loginName: String, password: String, mirrorInput: String? = nil) async {
         guard !isLoggingInDirect else { return }
         if let mirrorInput, !mirrorInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1150,38 +1230,201 @@ public final class AppState: ObservableObject {
 
         isLoggingInDirect = true
         directLoginError = nil
-        defer { isLoggingInDirect = false }
+        authProgressText = "Выполняется вход…"
+        defer {
+            isLoggingInDirect = false
+            authProgressText = nil
+        }
 
         do {
             _ = try await catalogClient.loginDirect(loginName: loginName, password: password)
-            await syncPosterCacheHeaders()
-            self.isAuthenticated = await catalogClient.isAuthenticated()
-            self.hasMirrorSessionCookies = await catalogClient.hasAnySessionCookies()
-            self.config.onboardingCompleted = true
-            try? self.config.save()
-            self.antiBotChallengeURL = nil
-            self.statusBanner = nil
-            self.streamDiagnosis = nil
-            self.showFirstLaunchAuth = false
-
-            await refreshAccountProfile()
-            await refreshContinueWatching()
-            await refreshCatalog()
-            await refreshWatchHistory(force: true)
-            self.refreshPersonalizedRecommendations(force: true)
-            self.startRecommendationsAutoRefreshSchedule()
-            await flushOfflineProgressQueue()
-
-            if let session = tabManager.activeTab {
-                detailCache.removeValue(forKey: session.titleId)
-                rehydrateActiveTab(session)
-            }
+            await finishSuccessfulAuthentication()
         } catch CatalogClientError.antiBotChallenge(let url) {
+            // Сначала пытаемся пройти Anubis / Cloudflare автоматически в фоне (как IMDb AWS WAF)
+            authProgressText = "Проходим проверку безопасности…"
+            let solved = await solveMirrorChallengeSilently(for: url, force: true)
+            if solved {
+                authProgressText = "Выполняется вход…"
+                do {
+                    _ = try await catalogClient.loginDirect(loginName: loginName, password: password)
+                    await finishSuccessfulAuthentication()
+                    return
+                } catch CatalogClientError.antiBotChallenge(let retryURL) {
+                    self.antiBotChallengeURL = retryURL
+                    self.directLoginError = "Зеркало запросило ручную проверку CAPTCHA. Пройдите её в открывшемся окне."
+                    presentWebAuth(forAntiBot: true)
+                    return
+                } catch {
+                    self.directLoginError = error.localizedDescription
+                    return
+                }
+            }
             self.antiBotChallengeURL = url
-            self.directLoginError = "Зеркало защищено антиботом («Проверяем, что вы не бот!»). Пройдите проверку в открывшемся встроенном окне."
+            self.directLoginError = "Зеркало запросило ручную проверку безопасности. Пройдите её в открывшемся окне."
             presentWebAuth(forAntiBot: true)
         } catch {
             self.directLoginError = error.localizedDescription
+        }
+    }
+
+    // MARK: - Регистрация аккаунта HDRezka
+
+    public func performRegistrationStart(email: String, password: String, mirrorInput: String? = nil) async {
+        guard !isRegistering else { return }
+        if let mirrorInput, !mirrorInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard applyMirrorAddress(mirrorInput) else {
+                registrationError = "Некорректный адрес зеркала. Введите домен, например rezka.fi"
+                return
+            }
+            await catalogClient.updateConfig(config.mirror)
+        }
+
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        isRegistering = true
+        registrationError = nil
+        authProgressText = "Отправляем код подтверждения…"
+        defer {
+            isRegistering = false
+            authProgressText = nil
+        }
+
+        do {
+            try await catalogClient.registerStart(email: trimmedEmail, password: password)
+            registrationPendingEmail = trimmedEmail
+            registrationPendingPassword = password
+            registrationStep = .verifyCode
+            startRegistrationResendCooldown(seconds: 120)
+        } catch CatalogClientError.antiBotChallenge(let url) {
+            authProgressText = "Проходим проверку безопасности…"
+            let solved = await solveMirrorChallengeSilently(for: url, force: true)
+            if solved {
+                authProgressText = "Отправляем код подтверждения…"
+                do {
+                    try await catalogClient.registerStart(email: trimmedEmail, password: password)
+                    registrationPendingEmail = trimmedEmail
+                    registrationPendingPassword = password
+                    registrationStep = .verifyCode
+                    startRegistrationResendCooldown(seconds: 120)
+                    return
+                } catch CatalogClientError.antiBotChallenge(let retryURL) {
+                    self.antiBotChallengeURL = retryURL
+                    self.registrationError = "Зеркало запросило ручную проверку CAPTCHA. Пройдите её в открывшемся окне."
+                    presentWebAuth(forAntiBot: true)
+                    return
+                } catch {
+                    self.registrationError = error.localizedDescription
+                    return
+                }
+            }
+            self.antiBotChallengeURL = url
+            self.registrationError = "Зеркало запросило ручную проверку безопасности. Пройдите её в открывшемся окне."
+            presentWebAuth(forAntiBot: true)
+        } catch {
+            self.registrationError = error.localizedDescription
+        }
+    }
+
+    public func performRegistrationVerify(code: String) async {
+        guard !isRegistering else { return }
+        isRegistering = true
+        registrationError = nil
+        authProgressText = "Создаём аккаунт…"
+        defer {
+            isRegistering = false
+            authProgressText = nil
+        }
+
+        do {
+            _ = try await catalogClient.registerVerifyCode(
+                email: registrationPendingEmail,
+                password: registrationPendingPassword,
+                code: code
+            )
+            await finishSuccessfulAuthentication()
+        } catch CatalogClientError.antiBotChallenge(let url) {
+            authProgressText = "Проходим проверку безопасности…"
+            let solved = await solveMirrorChallengeSilently(for: url, force: true)
+            if solved {
+                authProgressText = "Создаём аккаунт…"
+                do {
+                    _ = try await catalogClient.registerVerifyCode(
+                        email: registrationPendingEmail,
+                        password: registrationPendingPassword,
+                        code: code
+                    )
+                    await finishSuccessfulAuthentication()
+                    return
+                } catch {
+                    self.registrationError = error.localizedDescription
+                    return
+                }
+            }
+            self.antiBotChallengeURL = url
+            self.registrationError = "Зеркало запросило ручную проверку безопасности."
+            presentWebAuth(forAntiBot: true)
+        } catch {
+            self.registrationError = error.localizedDescription
+        }
+    }
+
+    public func performRegistrationResend() async {
+        guard !isRegistering, registrationResendCooldown == 0 else { return }
+        isRegistering = true
+        registrationError = nil
+        authProgressText = "Отправляем код повторно…"
+        defer {
+            isRegistering = false
+            authProgressText = nil
+        }
+
+        do {
+            try await catalogClient.registerResendCode(
+                email: registrationPendingEmail,
+                password: registrationPendingPassword
+            )
+            startRegistrationResendCooldown(seconds: 120)
+        } catch CatalogClientError.antiBotChallenge(let url) {
+            let solved = await solveMirrorChallengeSilently(for: url, force: true)
+            if solved {
+                do {
+                    try await catalogClient.registerResendCode(
+                        email: registrationPendingEmail,
+                        password: registrationPendingPassword
+                    )
+                    startRegistrationResendCooldown(seconds: 120)
+                    return
+                } catch {
+                    self.registrationError = error.localizedDescription
+                    return
+                }
+            }
+            self.registrationError = "Зеркало запросило проверку безопасности."
+        } catch {
+            self.registrationError = error.localizedDescription
+        }
+    }
+
+    public func resetRegistrationFlow() {
+        registrationCooldownTask?.cancel()
+        registrationCooldownTask = nil
+        registrationResendCooldown = 0
+        registrationStep = .credentials
+        registrationPendingEmail = ""
+        registrationPendingPassword = ""
+        registrationError = nil
+    }
+
+    private func startRegistrationResendCooldown(seconds: Int) {
+        registrationCooldownTask?.cancel()
+        registrationResendCooldown = seconds
+        registrationCooldownTask = Task { @MainActor [weak self] in
+            var remaining = seconds
+            while remaining > 0 && !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled else { break }
+                remaining -= 1
+                self?.registrationResendCooldown = remaining
+            }
         }
     }
 
@@ -1218,8 +1461,10 @@ public final class AppState: ObservableObject {
         // 1. Удаляем сессию из Keychain и HTTPCookieStorage.shared + отправляем /logout/
         try? await catalogClient.logout()
 
-        // 2. Очищаем cookies HDRezka из WKWebsiteDataStore, чтобы встроенный браузер и автоимпорт не восстановили старую сессию
+        // 2. Очищаем cookies HDRezka из WKWebsiteDataStore и сбрасываем кэш фонового антибот-солвера
         await clearWebKitMirrorCookies()
+        SilentHDRezkaChallengeSolver.shared.invalidateCache()
+        resetRegistrationFlow()
 
         // 3. Очищаем заголовки постеров и все загруженные данные сессии
         PosterImageCache.shared.updateHeaders([:])
@@ -1278,9 +1523,20 @@ public final class AppState: ObservableObject {
     public func checkMirrorConnection() async {
         isCheckingConnection = true
         defer { isCheckingConnection = false }
-        let status = await catalogClient.checkConnection(mirrorURL: config.mirror.resolvedBaseURL)
+        let baseURL = config.mirror.resolvedBaseURL
+        let status = await catalogClient.checkConnection(mirrorURL: baseURL)
         self.mirrorStatus = status
         if case .antiBotRequired = status {
+            // Автоматически проходим Anubis / Cloudflare JS-проверку в скрытом WKWebView
+            let solved = await solveMirrorChallengeSilently(for: baseURL, force: true)
+            if solved {
+                let recheck = await catalogClient.checkConnection(mirrorURL: config.mirror.resolvedBaseURL)
+                self.mirrorStatus = recheck
+                if case .ok = recheck {
+                    self.antiBotChallengeURL = nil
+                    return
+                }
+            }
             self.antiBotChallengeURL = config.mirror.resolvedBaseURL
         } else if case .ok = status {
             self.antiBotChallengeURL = nil

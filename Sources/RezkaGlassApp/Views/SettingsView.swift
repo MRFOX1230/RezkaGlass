@@ -4,139 +4,231 @@ import RezkaCore
 import RezkaPlayer
 
 struct SettingsView: View {
+    private enum SettingsTab: String, CaseIterable, Identifiable {
+        case general = "Основные"
+        case network = "Аккаунт и сеть"
+        case player = "Плеер"
+        case recommendations = "Рекомендации"
+        case system = "Система"
+
+        var id: String { rawValue }
+
+        var iconName: String {
+            switch self {
+            case .general: return "slider.horizontal.3"
+            case .network: return "person.crop.circle"
+            case .player: return "play.circle"
+            case .recommendations: return "sparkles"
+            case .system: return "gearshape.2"
+            }
+        }
+    }
+
     @Environment(\.themePalette) private var palette
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var updater: AppUpdater
 
+    @LocalState private var activeTab: SettingsTab = .general
     @LocalState private var showMirrorWarning: Bool = false
+    @LocalState private var showAdvancedRatingKeys: Bool = false
+    @LocalState private var showSavedToast: Bool = false
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text("Настройки")
-                        .font(.system(size: 26, weight: .bold))
+        VStack(spacing: 0) {
+            headerBar
+                .padding(.horizontal, 28)
+                .padding(.top, 22)
+                .padding(.bottom, 16)
+
+            Divider().overlay(palette.divider)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    switch activeTab {
+                    case .general:
+                        generalSection
+                    case .network:
+                        accountAndNetworkSection
+                    case .player:
+                        playerSection
+                    case .recommendations:
+                        recommendationsSection
+                    case .system:
+                        systemSection
+                    }
+                }
+                .padding(.horizontal, 28)
+                .padding(.vertical, 22)
+                .frame(maxWidth: 760, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
+            }
+        }
+        .animation(.easeInOut(duration: 0.16), value: activeTab)
+        .animation(.easeInOut(duration: 0.16), value: showAdvancedRatingKeys)
+        .animation(.easeInOut(duration: 0.16), value: showSavedToast)
+    }
+
+    // MARK: - Шапка и навигация по вкладкам
+
+    private var headerBar: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 10) {
+                Text("Настройки")
+                    .font(.system(size: 24, weight: .bold))
+                    .foregroundStyle(palette.primaryText)
+
+                Text("v\(updater.currentVersion)")
+                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(palette.secondaryText)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(palette.subtleFill, in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.border, lineWidth: 0.6))
+
+                Spacer()
+
+                if showSavedToast {
+                    HStack(spacing: 5) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 12))
+                        Text("Сохранено")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(.green)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.green.opacity(0.14), in: Capsule())
+                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                }
+            }
+
+            HStack(spacing: 6) {
+                ForEach(SettingsTab.allCases) { tab in
+                    let isSelected = activeTab == tab
+                    Button {
+                        activeTab = tab
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: tab.iconName)
+                                .font(.system(size: 12.5, weight: .semibold))
+                            Text(tab.rawValue)
+                                .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                        }
+                        .foregroundStyle(isSelected ? .white : palette.secondaryText)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 7)
+                        .background(
+                            Capsule().fill(isSelected ? palette.accent : palette.subtleFill.opacity(0.75))
+                        )
+                        .overlay(
+                            Capsule().strokeBorder(isSelected ? Color.clear : palette.border, lineWidth: 0.6)
+                        )
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(maxWidth: 760, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .center)
+    }
+
+    // MARK: - 1. Основные
+
+    private var generalSection: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            settingsGroup(title: "Внешний вид") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Тема интерфейса")
+                        .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(palette.primaryText)
 
-                    Text("v\(updater.currentVersion)")
-                        .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(palette.secondaryText)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 3)
-                        .background(palette.subtleFill, in: Capsule())
-                        .overlay(Capsule().strokeBorder(palette.border, lineWidth: 0.7))
-
-                    Spacer()
-                }
-
-                // 0. Тема оформления
-                settingsCard(title: "Тема оформления и внешний вид", icon: "paintbrush.pointed.fill") {
-                    Text("Выберите визуальный стиль интерфейса (плеер всегда сохраняет кинематографическое тёмное окружение):")
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(palette.secondaryText)
-
-                    HStack(spacing: 12) {
+                    HStack(spacing: 8) {
                         ForEach(AppThemeMode.allCases) { mode in
                             let selected = appState.config.appearance.themeMode == mode
                             Button {
                                 appState.setThemeMode(mode)
                             } label: {
-                                HStack(spacing: 8) {
+                                HStack(spacing: 7) {
                                     Image(systemName: mode.iconName)
-                                        .font(.system(size: 15))
-                                    Text(mode.displayName)
-                                        .font(.system(size: 14, weight: selected ? .bold : .medium))
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                    Text(shortThemeTitle(mode))
+                                        .font(.system(size: 13, weight: selected ? .semibold : .medium))
                                 }
                                 .foregroundStyle(selected ? .white : palette.primaryText)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 10)
                                 .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
                                 .background(
                                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                                         .fill(selected ? palette.accent : palette.subtleFill)
                                 )
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .strokeBorder(selected ? palette.accent : palette.border, lineWidth: 0.8)
+                                        .strokeBorder(selected ? Color.clear : palette.border, lineWidth: 0.7)
                                 )
                                 .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                             }
                             .buttonStyle(.plain)
                         }
                     }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
 
-                    Divider()
-                        .padding(.vertical, 4)
+                groupDivider
 
-                    Text("Сортировка каталога по умолчанию (после перезапуска приложения):")
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(palette.secondaryText)
-
-                    HStack(spacing: 10) {
+                settingsRow(
+                    title: "Сортировка каталога по умолчанию",
+                    subtitle: "Применяется при открытии приложения"
+                ) {
+                    Picker("", selection: Binding(
+                        get: { appState.config.defaultCatalogSort },
+                        set: { appState.setDefaultCatalogSort($0) }
+                    )) {
                         ForEach(CatalogSort.allCases) { sort in
-                            let selected = appState.config.defaultCatalogSort == sort
-                            Button {
-                                appState.setDefaultCatalogSort(sort)
-                            } label: {
-                                Text(sort.displayName)
-                                    .font(.system(size: 13.5, weight: selected ? .bold : .medium))
-                                    .foregroundStyle(selected ? .white : palette.primaryText)
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 9)
-                                    .frame(maxWidth: .infinity)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .fill(selected ? palette.accent : palette.subtleFill)
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .strokeBorder(selected ? palette.accent : palette.border, lineWidth: 0.8)
-                                    )
-                                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
+                            Text(sort.displayName).tag(sort)
                         }
                     }
-                    Divider()
-                        .padding(.vertical, 4)
-
-                    HStack(alignment: .center, spacing: 14) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Закрывать вкладки при выходе из приложения")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(palette.primaryText)
-                            Text("При следующем запуске открытые вкладки плеера не будут восстанавливаться (история просмотра и закладки сохранятся).")
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(palette.secondaryText)
-                        }
-                        Spacer()
-                        Toggle("", isOn: Binding(
-                            get: { appState.config.closeTabsOnQuit },
-                            set: { appState.setCloseTabsOnQuit($0) }
-                        ))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                    }
+                    .labelsHidden()
+                    .frame(width: 170)
                 }
 
-                // 0.5 Папка загрузок (офлайн-режим)
-                settingsCard(title: "Загрузки (офлайн-просмотр)", icon: "arrow.down.circle.fill") {
-                    Text("Скачанные одиночные серии, фильмы, постеры и субтитры сохраняются в выбранную папку:")
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(palette.secondaryText)
+                groupDivider
 
-                    HStack(spacing: 10) {
+                settingsRow(
+                    title: "Закрывать вкладки при выходе",
+                    subtitle: "История просмотра и закладки сохранятся"
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { appState.config.closeTabsOnQuit },
+                        set: { appState.setCloseTabsOnQuit($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                }
+            }
+
+            settingsGroup(title: "Офлайн-загрузки") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "folder")
+                            .font(.system(size: 13))
+                            .foregroundStyle(palette.secondaryText)
                         Text(appState.config.resolvedDownloadsDirectoryURL.path)
-                            .font(.system(size: 13, design: .monospaced))
+                            .font(.system(size: 12.5, design: .monospaced))
                             .foregroundStyle(palette.primaryText)
                             .lineLimit(1)
                             .truncationMode(.middle)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(palette.subtleFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(palette.border, lineWidth: 0.7))
+                        Spacer()
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
+                    .background(palette.subtleFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(palette.border, lineWidth: 0.7))
 
+                    HStack(spacing: 8) {
                         Button("Выбрать папку…") {
                             let panel = NSOpenPanel()
                             panel.canChooseFiles = false
@@ -147,284 +239,524 @@ struct SettingsView: View {
                             panel.directoryURL = appState.config.resolvedDownloadsDirectoryURL
                             if panel.runModal() == .OK, let picked = panel.url {
                                 appState.setDownloadDirectory(picked)
+                                flashSavedToast()
                             }
                         }
                         .buttonStyle(.borderedProminent)
+                        .controlSize(.regular)
 
-                        Button("Открыть") {
+                        Button("Открыть в Finder") {
                             let dir = appState.config.resolvedDownloadsDirectoryURL
                             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                             NSWorkspace.shared.open(dir)
                         }
                         .buttonStyle(.bordered)
+                        .controlSize(.regular)
 
                         if appState.config.downloadDirectoryPath != nil {
-                            Button("Сбросить") {
+                            Button("По умолчанию") {
                                 appState.setDownloadDirectory(nil)
+                                flashSavedToast()
                             }
                             .buttonStyle(.bordered)
-                        }
-                    }
-                }
-
-                // 1. Зеркала HDRezka и прокси
-                settingsCard(title: "Зеркало HDRezka и соединение", icon: "globe") {
-                    HStack(spacing: 12) {
-                        Picker("Встроенные зеркала", selection: Binding(
-                            get: {
-                                MirrorConfig.builtInMirrors.contains(appState.config.mirror.baseURL)
-                                    ? appState.config.mirror.baseURL
-                                    : MirrorConfig.builtInMirrors[0]
-                            },
-                            set: { newMirror in
-                                if newMirror != appState.config.mirror.baseURL {
-                                    appState.config.mirror.baseURL = newMirror
-                                    showMirrorWarning = true
-                                }
-                            }
-                        )) {
-                            ForEach(MirrorConfig.builtInMirrors, id: \.self) { m in
-                                Text(m).tag(m)
-                            }
-                        }
-                        .frame(maxWidth: 300)
-
-                        Button(appState.isCheckingConnection ? "Проверка..." : "Проверить соединение") {
-                            appState.saveConfig()
-                            Task { await appState.checkMirrorConnection() }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(appState.isCheckingConnection)
-
-                        Button(appState.isProbingMirrors ? "Поиск..." : "Найти рабочее зеркало") {
-                            Task { await appState.probeWorkingMirrors() }
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(appState.isProbingMirrors)
-
-                        if let status = appState.mirrorStatus {
-                            statusBadge(status)
-                        }
-                    }
-
-                    if !appState.discoveredWorkingMirrors.isEmpty {
-                        HStack(spacing: 8) {
-                            Text("Доступные зеркала:")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(palette.secondaryText)
-                            ForEach(appState.discoveredWorkingMirrors, id: \.self) { found in
-                                Button(MirrorConfig.displayHost(of: found)) {
-                                    _ = appState.applyMirrorAddress(found)
-                                    Task { await appState.checkMirrorConnection() }
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-                        }
-                    }
-
-                    TextField("Своё HTTPS-зеркало (например, https://rezka.ag)", text: $appState.config.mirror.baseURL)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 14))
-                        .onChange(of: appState.config.mirror.baseURL) { _, _ in
-                            showMirrorWarning = true
-                        }
-
-                    if showMirrorWarning {
-                        HStack(spacing: 10) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                            Text("При смене зеркала данные (cookies, закладки и прогресс) изолируются по паре (аккаунт, зеркало) — может потребоваться повторный вход.")
-                                .font(.system(size: 13))
-                                .foregroundStyle(.orange)
-                        }
-                        .padding(10)
-                        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-                    }
-
-                    Toggle("Использовать HTTP / SOCKS5-прокси", isOn: $appState.config.mirror.proxy.enabled)
-                        .font(.system(size: 14))
-                    if appState.config.mirror.proxy.enabled {
-                        HStack {
-                            Picker("Тип", selection: $appState.config.mirror.proxy.type) {
-                                ForEach(ProxyConfig.ProxyType.allCases, id: \.self) { t in
-                                    Text(t.rawValue.uppercased()).tag(t)
-                                }
-                            }
-                            .frame(width: 120)
-                            TextField("Хост", text: $appState.config.mirror.proxy.host)
-                                .textFieldStyle(.roundedBorder)
-                            TextField("Порт", value: $appState.config.mirror.proxy.port, format: .number)
-                                .textFieldStyle(.roundedBorder)
-                                .frame(width: 90)
-                        }
-                    }
-                }
-
-                // 2. Вход в аккаунт и антибот строго внутри приложения
-                settingsCard(title: "Аккаунт HDRezka и антибот-сессия (внутри приложения)", icon: "person.crop.circle.badge.checkmark") {
-                    HStack(spacing: 14) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(appState.isAuthenticated
-                                 ? "Вы вошли в аккаунт · Cookies и User-Agent сохранены локально"
-                                 : (appState.hasMirrorSessionCookies
-                                    ? "Антибот-сессия сохранена (гостевой режим)"
-                                    : "Сессия не открыта (войдите или пройдите проверку во встроенном окне)"))
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(appState.isAuthenticated ? .green : palette.primaryText)
-                            Text("Контейнер изоляции: \(appState.config.mirror.currentScope.storageDirectoryName)")
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(palette.mutedText)
+                            .controlSize(.regular)
                         }
                         Spacer()
-                        Button("Экран входа (Логин / Пароль)") {
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+            }
+        }
+    }
+
+    // MARK: - 2. Аккаунт и сеть
+
+    private var accountAndNetworkSection: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            settingsGroup(title: "Аккаунт HDRezka") {
+                HStack(spacing: 14) {
+                    ZStack {
+                        Circle()
+                            .fill(appState.isAuthenticated ? Color.green.opacity(0.16) : palette.subtleFill)
+                            .frame(width: 42, height: 42)
+                        Image(systemName: appState.isAuthenticated ? "person.crop.circle.fill" : "person.crop.circle")
+                            .font(.system(size: 22))
+                            .foregroundStyle(appState.isAuthenticated ? .green : palette.secondaryText)
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 7) {
+                            Text(accountHeadline)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(palette.primaryText)
+
+                            if appState.isPremiumAccount {
+                                Text("PREMIUM")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(palette.accent, in: Capsule())
+                            }
+                        }
+
+                        Text(appState.isAuthenticated
+                             ? "Сессия активна · \(MirrorConfig.displayHost(of: appState.config.mirror.baseURL))"
+                             : "Войдите для доступа к закладкам и 1080p Ultra / 4K")
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.secondaryText)
+                    }
+
+                    Spacer()
+
+                    HStack(spacing: 8) {
+                        Button(appState.isAuthenticated ? "Сменить" : "Войти") {
                             appState.presentNativeLoginScreen()
                         }
                         .buttonStyle(.borderedProminent)
+                        .controlSize(.regular)
 
-                        Button("Встроенное окно (Антибот)") {
+                        Button {
                             appState.presentWebAuth(forAntiBot: false)
+                        } label: {
+                            Image(systemName: "safari")
                         }
                         .buttonStyle(.bordered)
+                        .controlSize(.regular)
+                        .help("Открыть встроенный браузер (антибот / ручной вход)")
 
                         if appState.isAuthenticated || appState.hasMirrorSessionCookies {
                             Button("Выйти") {
                                 Task { await appState.logoutSession() }
                             }
                             .buttonStyle(.bordered)
-                        }
-                    }
-
-                    if appState.pendingSyncCount > 0 {
-                        HStack {
-                            Text("В офлайн-очереди синхронизации прогресса: \(appState.pendingSyncCount)")
-                                .font(.system(size: 13))
-                                .foregroundStyle(palette.accent)
-                            Spacer()
-                            Button("Синхронизировать сейчас") {
-                                Task { await appState.flushOfflineProgressQueue() }
-                            }
-                            .buttonStyle(.bordered)
+                            .tint(.red)
+                            .controlSize(.regular)
                         }
                     }
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
 
-                // 3. Воспроизведение и прогресс
-                settingsCard(title: "Плеер, качество Premium и удержание 2x", icon: "play.circle") {
-                    HStack(spacing: 12) {
-                        Text("Предпочитаемое качество по умолчанию:")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(palette.primaryText)
+                if appState.pendingSyncCount > 0 {
+                    groupDivider
+                    settingsRow(
+                        title: "Ожидает синхронизации",
+                        subtitle: "\(appState.pendingSyncCount) записей прогресса в офлайн-очереди"
+                    ) {
+                        Button("Синхронизировать") {
+                            Task { await appState.flushOfflineProgressQueue() }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+            }
+
+            settingsGroup(title: "Зеркало и прокси") {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "globe")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(palette.mutedText)
+                            TextField("https://rezka.ag", text: $appState.config.mirror.baseURL)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 13.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(palette.primaryText)
+                                .onChange(of: appState.config.mirror.baseURL) { _, _ in
+                                    showMirrorWarning = true
+                                }
+                                .onSubmit {
+                                    applyMirrorChanges()
+                                }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(palette.subtleFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(palette.border, lineWidth: 0.7))
+
+                        Menu {
+                            ForEach(MirrorConfig.builtInMirrors, id: \.self) { m in
+                                Button(MirrorConfig.displayHost(of: m)) {
+                                    if m != appState.config.mirror.baseURL {
+                                        appState.config.mirror.baseURL = m
+                                        showMirrorWarning = true
+                                        applyMirrorChanges()
+                                    }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .frame(width: 28, height: 28)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .frame(width: 32)
+                        .background(palette.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .help("Известные зеркала")
+
+                        Button {
+                            applyMirrorChanges()
+                        } label: {
+                            if appState.isCheckingConnection || appState.isSolvingMirrorChallenge {
+                                ProgressView().controlSize(.mini)
+                                    .frame(width: 68)
+                            } else {
+                                Text(showMirrorWarning ? "Применить" : "Проверить")
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.regular)
+                        .disabled(appState.isCheckingConnection || appState.isSolvingMirrorChallenge)
+                    }
+
+                    HStack(spacing: 10) {
+                        Button {
+                            Task { await appState.probeWorkingMirrors() }
+                        } label: {
+                            HStack(spacing: 5) {
+                                if appState.isProbingMirrors {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: "sparkle.magnifyingglass")
+                                        .font(.system(size: 12))
+                                }
+                                Text(appState.isProbingMirrors ? "Поиск зеркал…" : "Найти рабочее зеркало")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                            }
+                            .foregroundStyle(palette.accent)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(appState.isProbingMirrors)
+
                         Spacer()
-                        Picker("", selection: $appState.config.player.preferredQuality) {
-                            ForEach(StreamQuality.allCases) { q in
-                                Text(q == .auto ? "Авто (максимальное Premium: 4K / 2K / 1080p Ultra)" : q.rawValue)
-                                    .tag(q)
+
+                        if appState.isSolvingMirrorChallenge {
+                            Text("Автообход защиты…")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(palette.secondaryText)
+                        } else if let status = appState.mirrorStatus {
+                            statusBadge(status)
+                        }
+                    }
+
+                    if !appState.discoveredWorkingMirrors.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(appState.discoveredWorkingMirrors, id: \.self) { found in
+                                    Button(MirrorConfig.displayHost(of: found)) {
+                                        _ = appState.applyMirrorAddress(found)
+                                        showMirrorWarning = false
+                                        Task { await appState.checkMirrorConnection() }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                            }
+                        }
+                    }
+
+                    if showMirrorWarning {
+                        HStack(spacing: 8) {
+                            Image(systemName: "info.circle.fill")
+                                .foregroundStyle(.orange)
+                                .font(.system(size: 13))
+                            Text("Нажмите «Применить» для перехода на новое зеркало. Сессия и закладки изолируются по домену.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.orange)
+                        }
+                        .padding(9)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.orange.opacity(0.11), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+
+                groupDivider
+
+                settingsRow(
+                    title: "Прокси-сервер",
+                    subtitle: "HTTP, HTTPS или SOCKS5 для запросов к зеркалу"
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { appState.config.mirror.proxy.enabled },
+                        set: { newValue in
+                            appState.config.mirror.proxy.enabled = newValue
+                            appState.saveConfig()
+                            flashSavedToast()
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                }
+
+                if appState.config.mirror.proxy.enabled {
+                    HStack(spacing: 8) {
+                        Picker("", selection: $appState.config.mirror.proxy.type) {
+                            ForEach(ProxyConfig.ProxyType.allCases, id: \.self) { t in
+                                Text(t.rawValue.uppercased()).tag(t)
                             }
                         }
                         .labelsHidden()
-                        .frame(maxWidth: 370)
-                    }
+                        .frame(width: 96)
 
-                    Divider().overlay(palette.divider)
+                        cleanTextField("Хост (например, 127.0.0.1)", text: $appState.config.mirror.proxy.host)
 
-                    HStack {
-                        Text("Откат при продолжении просмотра: −\(Int(appState.config.player.resumeRollbackSeconds)) с")
-                            .font(.system(size: 14))
+                        TextField("Порт", value: $appState.config.mirror.proxy.port, format: .number)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 13, design: .monospaced))
                             .foregroundStyle(palette.primaryText)
-                        Slider(value: $appState.config.player.resumeRollbackSeconds, in: 0...15, step: 1)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .frame(width: 82)
+                            .background(palette.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.border, lineWidth: 0.7))
+
+                        Button("Применить") {
+                            appState.saveConfig()
+                            flashSavedToast()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 14)
+                }
+            }
+        }
+    }
 
-                    Toggle("Автоматически скрывать завершённые с полки «Продолжить просмотр»", isOn: $appState.config.player.autoHideCompleted)
-                        .font(.system(size: 14))
-                    Toggle("Автопереход к следующей серии (включая смену сезона)", isOn: $appState.config.player.autoPlayNextEpisode)
-                        .font(.system(size: 14))
+    // MARK: - 3. Плеер
 
-                    Divider().overlay(palette.divider)
-
-                    HStack {
-                        Text("Ускорение при удержании (ЛКМ / Пробел): \(String(format: "%.2gx", appState.config.player.holdToSpeedMultiplier))")
-                            .font(.system(size: 14))
-                            .foregroundStyle(palette.primaryText)
-                        Slider(value: $appState.config.player.holdToSpeedMultiplier, in: 1.5...3.0, step: 0.25)
+    private var playerSection: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            settingsGroup(title: "Воспроизведение") {
+                settingsRow(
+                    title: "Качество видео по умолчанию",
+                    subtitle: "«Авто» выбирает максимум (4K / 2K / 1080p Ultra)"
+                ) {
+                    Picker("", selection: Binding(
+                        get: { appState.config.player.preferredQuality },
+                        set: { newValue in
+                            appState.config.player.preferredQuality = newValue
+                            appState.saveConfig()
+                            flashSavedToast()
+                        }
+                    )) {
+                        ForEach(StreamQuality.allCases) { q in
+                            Text(q == .auto ? "Авто (макс.)" : q.rawValue).tag(q)
+                        }
                     }
-
-                    HStack {
-                        Text("Порог удержания: \(appState.config.player.holdThresholdMilliseconds) мс")
-                            .font(.system(size: 14))
-                            .foregroundStyle(palette.primaryText)
-                        Slider(
-                            value: Binding(
-                                get: { Double(appState.config.player.holdThresholdMilliseconds) },
-                                set: { appState.config.player.holdThresholdMilliseconds = Int($0) }
-                            ),
-                            in: 140...300,
-                            step: 10
-                        )
-                    }
+                    .labelsHidden()
+                    .frame(width: 165)
                 }
 
-                // 4. Рейтинги КП, IMDb и источник рекомендаций
-                settingsCard(title: "Рейтинги и рекомендации («Смотрите также»)", icon: "star.bubble") {
+                groupDivider
+
+                settingsRow(
+                    title: "Автопереход к следующей серии",
+                    subtitle: "Включая переход на следующий сезон"
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { appState.config.player.autoPlayNextEpisode },
+                        set: { newValue in
+                            appState.config.player.autoPlayNextEpisode = newValue
+                            appState.saveConfig()
+                            flashSavedToast()
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                }
+
+                groupDivider
+
+                settingsRow(
+                    title: "Скрывать завершённые с полки «Продолжить»",
+                    subtitle: "Убирать просмотренные фильмы и серии с главной"
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { appState.config.player.autoHideCompleted },
+                        set: { newValue in
+                            appState.config.player.autoHideCompleted = newValue
+                            appState.saveConfig()
+                            flashSavedToast()
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                }
+            }
+
+            settingsGroup(title: "Управление и перемотка") {
+                sliderRow(
+                    title: "Откат при продолжении просмотра",
+                    valueLabel: "−\(Int(appState.config.player.resumeRollbackSeconds)) с",
+                    value: Binding(
+                        get: { appState.config.player.resumeRollbackSeconds },
+                        set: {
+                            appState.config.player.resumeRollbackSeconds = $0
+                            appState.saveConfig()
+                        }
+                    ),
+                    range: 0...15,
+                    step: 1
+                )
+
+                groupDivider
+
+                sliderRow(
+                    title: "Ускорение при удержании (ЛКМ / Пробел)",
+                    valueLabel: String(format: "%.2gx", appState.config.player.holdToSpeedMultiplier),
+                    value: Binding(
+                        get: { appState.config.player.holdToSpeedMultiplier },
+                        set: {
+                            appState.config.player.holdToSpeedMultiplier = $0
+                            appState.saveConfig()
+                        }
+                    ),
+                    range: 1.5...3.0,
+                    step: 0.25
+                )
+
+                groupDivider
+
+                sliderRow(
+                    title: "Порог распознавания удержания",
+                    valueLabel: "\(appState.config.player.holdThresholdMilliseconds) мс",
+                    value: Binding(
+                        get: { Double(appState.config.player.holdThresholdMilliseconds) },
+                        set: {
+                            appState.config.player.holdThresholdMilliseconds = Int($0)
+                            appState.saveConfig()
+                        }
+                    ),
+                    range: 140...300,
+                    step: 10
+                )
+            }
+        }
+    }
+
+    // MARK: - 4. Рекомендации и рейтинги
+
+    private var recommendationsSection: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            settingsGroup(title: "Рекомендации и рейтинги") {
+                settingsRow(
+                    title: "Сессия IMDb + AniList",
+                    subtitle: "Обновляется автоматически в фоне; ручное окно только при CAPTCHA"
+                ) {
+                    Button {
+                        appState.presentIMDbVerification()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if appState.isAutoRefreshingIMDb {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "shield.lefthalf.filled")
+                                    .font(.system(size: 12))
+                            }
+                            Text(appState.isAutoRefreshingIMDb
+                                 ? "Обновление…"
+                                 : (appState.needsIMDbVerificationForHome ? "Подключить IMDb" : "Обновить IMDb"))
+                                .font(.system(size: 12.5, weight: .semibold))
+                        }
+                    }
+                    .disabled(appState.isAutoRefreshingIMDb)
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color(red: 0.88, green: 0.68, blue: 0.08))
+                    .controlSize(.regular)
+                }
+
+                groupDivider
+
+                settingsRow(
+                    title: "Фоновая подгрузка рейтингов КП и IMDb",
+                    subtitle: "Отображение оценок на карточках и страницах тайтлов"
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { appState.config.ratings.enabled },
+                        set: { newValue in
+                            appState.config.ratings.enabled = newValue
+                            appState.saveConfig()
+                            flashSavedToast()
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                }
+
+                groupDivider
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Button {
+                        showAdvancedRatingKeys.toggle()
+                    } label: {
+                        HStack {
+                            Text("Дополнительные API-ключи (необязательно)")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(palette.secondaryText)
+                            Spacer()
+                            Image(systemName: showAdvancedRatingKeys ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.mutedText)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if showAdvancedRatingKeys {
+                        VStack(spacing: 9) {
+                            cleanTextField("API-ключ Kinopoisk Unofficial", text: $appState.config.ratings.kinopoiskUnofficialAPIKey)
+                            cleanTextField("API-ключ OMDb (IMDb)", text: $appState.config.ratings.omdbAPIKey)
+                            HStack {
+                                Spacer()
+                                Button("Сохранить ключи") {
+                                    appState.saveConfig()
+                                    flashSavedToast()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                            }
+                        }
+                        .transition(.opacity)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+        }
+    }
+
+    // MARK: - 5. Система
+
+    private var systemSection: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            settingsGroup(title: "Обновления") {
+                VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Источники рекомендаций: IMDb + AniList")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(palette.primaryText)
-                            Text("Сессия IMDb обновляется автоматически в фоне; ручное окно откроется только при CAPTCHA.")
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(palette.secondaryText)
-                        }
-                        Spacer()
-                        Button {
-                            appState.presentIMDbVerification()
-                        } label: {
-                            HStack(spacing: 6) {
-                                if appState.isAutoRefreshingIMDb {
-                                    ProgressView().controlSize(.mini)
-                                } else {
-                                    Image(systemName: "shield.lefthalf.filled")
-                                }
-                                Text(appState.isAutoRefreshingIMDb
-                                     ? "Обновление IMDb..."
-                                     : (appState.needsIMDbVerificationForHome ? "Подключить IMDb" : "Обновить сессию IMDb"))
-                            }
-                            .font(.system(size: 12.5, weight: .semibold))
-                        }
-                        .disabled(appState.isAutoRefreshingIMDb)
-                        .buttonStyle(.borderedProminent)
-                        .tint(Color(red: 0.90, green: 0.70, blue: 0.08))
-                    }
-
-                    Divider().overlay(palette.divider)
-
-                    Toggle("Фоновая подгрузка рейтингов КП и IMDb", isOn: $appState.config.ratings.enabled)
-                        .font(.system(size: 14))
-                    TextField("API-ключ Kinopoisk Unofficial (необязательно)", text: $appState.config.ratings.kinopoiskUnofficialAPIKey)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 13.5))
-                    TextField("API-ключ OMDb для IMDb (необязательно)", text: $appState.config.ratings.omdbAPIKey)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 13.5))
-                }
-
-                // 5. Обновления приложения и версия
-                settingsCard(title: "Обновления и версия приложения", icon: "arrow.triangle.2.circlepath.circle.fill") {
-                    HStack(spacing: 14) {
-                        VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 8) {
                                 Text("RezkaGlass \(updater.currentVersion)")
-                                    .font(.system(size: 15, weight: .bold))
+                                    .font(.system(size: 14.5, weight: .semibold))
                                     .foregroundStyle(palette.primaryText)
                                 Text("сборка \(updater.currentBuildNumber)")
-                                    .font(.system(size: 12, design: .monospaced))
+                                    .font(.system(size: 11.5, design: .monospaced))
                                     .foregroundStyle(palette.mutedText)
-                                    .padding(.horizontal, 8)
+                                    .padding(.horizontal, 7)
                                     .padding(.vertical, 2)
                                     .background(palette.subtleFill, in: Capsule())
                             }
-                            Text("При выходе новой версии на GitHub приложение автоматически скачает обновление, заменит сборку и перезапустится.")
-                                .font(.system(size: 13))
+                            Text("Автоматическое скачивание и установка новых версий с GitHub")
+                                .font(.system(size: 12))
                                 .foregroundStyle(palette.secondaryText)
                         }
 
@@ -435,52 +767,55 @@ struct SettingsView: View {
                         } label: {
                             HStack(spacing: 6) {
                                 if updater.state.isBusy {
-                                    ProgressView()
-                                        .controlSize(.small)
+                                    ProgressView().controlSize(.mini)
                                 } else {
                                     Image(systemName: "arrow.clockwise")
+                                        .font(.system(size: 12))
                                 }
-                                Text(updater.state.isBusy ? "Обновление…" : "Проверить обновления")
+                                Text(updater.state.isBusy ? "Обновление…" : "Проверить")
                             }
                         }
                         .buttonStyle(.borderedProminent)
+                        .controlSize(.regular)
                         .disabled(updater.state.isBusy)
                     }
 
                     updateStatusView
-
-                    Divider().overlay(palette.divider)
-
-                    Toggle(
-                        "Автоматически проверять и устанавливать обновления",
-                        isOn: Binding(
-                            get: { appState.config.autoCheckUpdates },
-                            set: { appState.setAutoCheckUpdates($0) }
-                        )
-                    )
-                    .font(.system(size: 14))
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
 
-                // 6. Диагностика libmpv (изолирована в отдельный subview, чтобы тики плеера не перерисовывали все Настройки)
-                settingsCard(title: "Диагностика движка libmpv", icon: "wrench.and.screwdriver") {
-                    MPVDiagnosticsSettingsSection(customLibMPVPath: $appState.config.player.customLibMPVPath)
-                }
+                groupDivider
 
-                HStack {
-                    Spacer()
-                    Button("Сохранить и применить") {
-                        showMirrorWarning = false
-                        appState.saveConfig()
-                        Task { await appState.refreshCatalog() }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
+                settingsRow(
+                    title: "Автоматические обновления",
+                    subtitle: "Проверять и устанавливать обновления в фоне"
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { appState.config.autoCheckUpdates },
+                        set: { appState.setAutoCheckUpdates($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
                 }
             }
-            .padding(28)
-            .frame(maxWidth: 840)
+
+            settingsGroup(title: "Движок libmpv и диагностика") {
+                MPVDiagnosticsSettingsSection(
+                    customLibMPVPath: $appState.config.player.customLibMPVPath,
+                    onSavePath: {
+                        appState.saveConfig()
+                        flashSavedToast()
+                    }
+                )
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+            }
         }
     }
+
+    // MARK: - Статус обновлений
 
     @ViewBuilder
     private var updateStatusView: some View {
@@ -489,72 +824,144 @@ struct SettingsView: View {
             EmptyView()
         case .checking:
             HStack(spacing: 8) {
-                ProgressView()
-                    .controlSize(.small)
+                ProgressView().controlSize(.mini)
                 Text("Проверка обновлений на GitHub…")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 12.5))
                     .foregroundStyle(palette.secondaryText)
             }
-            .padding(.top, 2)
         case .upToDate(let checkedAt):
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(.green)
-                Text("Установлена актуальная версия (\(updater.currentVersion)) · проверено в \(Self.timeFormatter.string(from: checkedAt))")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 12.5))
+                Text("Актуальная версия · проверено в \(Self.timeFormatter.string(from: checkedAt))")
+                    .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(.green)
             }
-            .padding(.top, 2)
         case .downloading(let version, let progress):
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 5) {
                 HStack {
                     Text("Скачивание RezkaGlass \(version)…")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(palette.accent)
                     Spacer()
                     Text("\(Int((progress * 100).rounded()))%")
-                        .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
                         .foregroundStyle(palette.secondaryText)
                 }
                 ProgressView(value: progress)
                     .progressViewStyle(.linear)
             }
-            .padding(.top, 2)
         case .installing(let version):
             HStack(spacing: 8) {
-                ProgressView()
-                    .controlSize(.small)
-                Text("Установка RezkaGlass \(version) без открытия DMG…")
-                    .font(.system(size: 13, weight: .semibold))
+                ProgressView().controlSize(.mini)
+                Text("Установка RezkaGlass \(version)…")
+                    .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(palette.accent)
             }
-            .padding(.top, 2)
         case .relaunching(let version):
             HStack(spacing: 8) {
-                ProgressView()
-                    .controlSize(.small)
-                Text("Обновление \(version) установлено — перезапуск приложения…")
-                    .font(.system(size: 13, weight: .semibold))
+                ProgressView().controlSize(.mini)
+                Text("Обновление \(version) установлено — перезапуск…")
+                    .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(.green)
             }
-            .padding(.top, 2)
         case .error(let message):
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
+                    .font(.system(size: 12.5))
                 Text(message)
-                    .font(.system(size: 13))
+                    .font(.system(size: 12.5))
                     .foregroundStyle(.orange)
             }
-            .padding(.top, 2)
         }
     }
 
-    private static let timeFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm"
-        return f
-    }()
+    // MARK: - Переиспользуемые компоненты
+
+    private func settingsGroup<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title.uppercased())
+                .font(.system(size: 11, weight: .semibold))
+                .tracking(0.5)
+                .foregroundStyle(palette.mutedText)
+                .padding(.leading, 4)
+
+            VStack(alignment: .leading, spacing: 0) {
+                content()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .liquidGlass(cornerRadius: 14, material: .hudWindow, tintOpacity: 0.045)
+        }
+    }
+
+    private func settingsRow<Trailing: View>(
+        title: String,
+        subtitle: String? = nil,
+        @ViewBuilder trailing: () -> Trailing
+    ) -> some View {
+        HStack(alignment: .center, spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(palette.primaryText)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.secondaryText)
+                }
+            }
+            Spacer(minLength: 12)
+            trailing()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private func sliderRow(
+        title: String,
+        valueLabel: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        step: Double
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(palette.primaryText)
+                Spacer()
+                Text(valueLabel)
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(palette.accent)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2.5)
+                    .background(palette.accent.opacity(0.14), in: Capsule())
+            }
+            Slider(value: value, in: range, step: step)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private func cleanTextField(_ placeholder: String, text: Binding<String>) -> some View {
+        TextField(placeholder, text: text)
+            .textFieldStyle(.plain)
+            .font(.system(size: 13))
+            .foregroundStyle(palette.primaryText)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7.5)
+            .background(palette.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.border, lineWidth: 0.7))
+    }
+
+    private var groupDivider: some View {
+        Divider()
+            .overlay(palette.divider)
+            .padding(.leading, 16)
+    }
 
     private func statusBadge(_ status: MirrorConnectionStatus) -> some View {
         let color: Color = {
@@ -564,25 +971,55 @@ struct SettingsView: View {
             case .blocked: return .red
             }
         }()
-        return Text(status.label)
-            .font(.system(size: 12.5, weight: .bold))
-            .foregroundStyle(color)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 5)
-            .background(color.opacity(0.15), in: Capsule())
+        return HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(status.label)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(color)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(color.opacity(0.14), in: Capsule())
     }
 
-    private func settingsCard<Content: View>(title: String, icon: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label(title, systemImage: icon)
-                .font(.system(size: 16, weight: .bold))
-                .foregroundStyle(palette.primaryText)
-            content()
+    private var accountHeadline: String {
+        if let nick = appState.accountNickname, !nick.isEmpty {
+            return nick
         }
-        .padding(20)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .liquidGlass(cornerRadius: 15, material: .hudWindow, tintOpacity: 0.05)
+        return appState.isAuthenticated ? "Аккаунт подключён" : "Вход не выполнен"
     }
+
+    private func shortThemeTitle(_ mode: AppThemeMode) -> String {
+        switch mode {
+        case .darkGlass: return "Тёмная"
+        case .lightClean: return "Светлая"
+        case .system: return "Системная"
+        }
+    }
+
+    private func applyMirrorChanges() {
+        showMirrorWarning = false
+        appState.saveConfig()
+        flashSavedToast()
+        Task {
+            await appState.checkMirrorConnection()
+            await appState.refreshCatalog()
+        }
+    }
+
+    private func flashSavedToast() {
+        showSavedToast = true
+        Task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            showSavedToast = false
+        }
+    }
+
+    private static let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
 }
 
 private struct MPVDiagnosticsSettingsSection: View {
@@ -590,34 +1027,48 @@ private struct MPVDiagnosticsSettingsSection: View {
     @EnvironmentObject private var player: MPVEngine
     @EnvironmentObject private var metrics: MPVMetricsState
     @Binding var customLibMPVPath: String
+    let onSavePath: () -> Void
     @LocalState private var showDiagnostics: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
+            HStack(spacing: 9) {
                 Circle()
                     .fill(player.isLibMPVAvailable ? Color.green : Color.orange)
-                    .frame(width: 9, height: 9)
+                    .frame(width: 8, height: 8)
                 Text(player.libMPVStatusMessage)
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(palette.primaryText)
                 Spacer()
-                Button(showDiagnostics ? "Скрыть логи" : "Показать логи (\(metrics.diagnosticLogs.count))") {
+                Button(showDiagnostics ? "Скрыть логи" : "Логи (\(metrics.diagnosticLogs.count))") {
                     showDiagnostics.toggle()
                 }
                 .buttonStyle(.bordered)
+                .controlSize(.small)
             }
 
-            TextField("Пользовательский путь к libmpv.dylib (пусто = автопоиск Homebrew)", text: $customLibMPVPath)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 13.5))
+            HStack(spacing: 8) {
+                TextField("Путь к libmpv.dylib (пусто = автопоиск Homebrew)", text: $customLibMPVPath)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .foregroundStyle(palette.primaryText)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(palette.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.border, lineWidth: 0.7))
+                    .onSubmit(onSavePath)
+
+                Button("Применить", action: onSavePath)
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
+            }
 
             if showDiagnostics {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 3) {
                         ForEach(Array(metrics.diagnosticLogs.enumerated()), id: \.offset) { _, line in
                             Text(line)
-                                .font(.system(size: 12, design: .monospaced))
+                                .font(.system(size: 11.5, design: .monospaced))
                                 .foregroundStyle(palette.primaryText.opacity(0.85))
                                 .textSelection(.enabled)
                         }
@@ -626,7 +1077,8 @@ private struct MPVDiagnosticsSettingsSection: View {
                 }
                 .frame(height: 150)
                 .padding(10)
-                .background(palette.subtleFill, in: RoundedRectangle(cornerRadius: 8))
+                .background(palette.subtleFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(palette.border, lineWidth: 0.6))
             }
         }
     }
