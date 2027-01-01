@@ -162,7 +162,8 @@ private struct FullscreenTopBarView: View {
     @ObservedObject var hud: PlayerHUDController
 
     private var isVisible: Bool {
-        !player.isHoldSpeedActive && (hud.isHUDVisible || !player.isPlaying)
+        let isUserPaused = !player.isPlaying && !appState.isStartingPlayback && !player.isAwaitingNewVideoFrame
+        return !player.isHoldSpeedActive && (hud.isHUDVisible || isUserPaused)
     }
 
     var body: some View {

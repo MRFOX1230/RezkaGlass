@@ -752,21 +752,19 @@ public final class MPVMetalNSView: NSView {
 
             let noCmdCtrlOpt = event.modifierFlags.intersection([.command, .control, .option]).isEmpty
 
-            // ← (123) / → (124) — перемотка назад / вперёд (Shift = ±5с, обычно = шаг из настроек)
+            // ← (123) / → (124) — перемотка назад / вперёд (Shift = ±5с, обычно = шаг из настроек), без всплытия HUD
             if noCmdCtrlOpt && (event.keyCode == 123 || event.keyCode == 124) {
                 let step = event.modifierFlags.contains(.shift) ? 5.0 : max(2.0, self.seekStepSeconds)
                 let delta = (event.keyCode == 123) ? -step : step
-                self.onPointerActivity?()
                 Task { @MainActor in
                     self.engine?.seekRelative(delta)
                 }
                 return nil
             }
 
-            // ↑ (126) / ↓ (125) — громкость +5% / -5%
+            // ↑ (126) / ↓ (125) — громкость +5% / -5%, без всплытия HUD
             if noCmdCtrlOpt && (event.keyCode == 126 || event.keyCode == 125) {
                 let delta: Double = (event.keyCode == 126) ? 5.0 : -5.0
-                self.onPointerActivity?()
                 Task { @MainActor in
                     if let engine = self.engine {
                         engine.setVolume(engine.volume + delta)
@@ -792,10 +790,9 @@ public final class MPVMetalNSView: NSView {
                 return nil
             }
 
-            // Return (36) / keypad Enter (76) — активировать видимую кнопку пропуска или «Смотреть сейчас»
+            // Return (36) / keypad Enter (76) — активировать видимую кнопку пропуска или «Смотреть сейчас», без всплытия HUD
             if noCmdCtrlOpt && (event.keyCode == 36 || event.keyCode == 76) && !event.isARepeat {
                 if self.onConfirmKey?() == true {
-                    self.onPointerActivity?()
                     return nil
                 }
             }

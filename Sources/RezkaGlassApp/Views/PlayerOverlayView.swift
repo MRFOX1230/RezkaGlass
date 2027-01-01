@@ -42,8 +42,16 @@ final class PlayerHUDController: ObservableObject {
 
     func handlePlayingChange(_ playing: Bool, respectPopovers: Bool = false) {
         if playing {
-            registerPointerActivity(respectPopovers: respectPopovers)
+            // Если HUD уже скрыт (например, после бесшовного перехода на следующую серию по Enter/автопереходу),
+            // не будим его при старте воспроизведения.
+            if isHUDVisible {
+                registerPointerActivity(respectPopovers: respectPopovers)
+            }
         } else {
+            // Во время кратковременной загрузки/переключения серии не раскрываем HUD как при ручной паузе.
+            if appState?.isStartingPlayback == true || appState?.player.isAwaitingNewVideoFrame == true {
+                return
+            }
             hideHUDTask?.cancel()
             hideHUDTask = nil
             if !isHUDVisible { isHUDVisible = true }
@@ -92,7 +100,7 @@ struct PlayerOverlayView: View {
             || showEnhancementPopover
             || showSubtitlePopover
             || showBufferPopover
-            || !player.isPlaying
+            || (!player.isPlaying && !appState.isStartingPlayback && !player.isAwaitingNewVideoFrame)
         )
     }
 
@@ -335,6 +343,15 @@ struct PlayerOverlayView: View {
                         ) {
                             onInteraction()
                             player.seekRelative(appState.config.player.seekStepSeconds)
+                        }
+
+                        dockIconButton(
+                            systemName: "goforward.90",
+                            size: 17,
+                            help: "Вперёд на 90 с (пропуск заставки)"
+                        ) {
+                            onInteraction()
+                            player.seekRelative(90)
                         }
                     }
                 }

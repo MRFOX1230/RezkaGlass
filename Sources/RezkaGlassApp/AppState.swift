@@ -193,6 +193,7 @@ public final class AppState: ObservableObject {
     public var visibleSkipPromptID: String?
     private var nextEpisodeTask: Task<Void, Never>?
     private var dismissedNextEpisodeKey: String?
+    private var nextEpisodeTriggerAllowedAfter: Date = .distantPast
     private var skipDetectTask: Task<Void, Never>?
     private var lastSkipDetectKey: String?
 
@@ -455,7 +456,13 @@ public final class AppState: ObservableObject {
         player.$playbackFinishedEventCount
             .dropFirst()
             .sink { [weak self] _ in
-                self?.triggerNextEpisodeCountdownIfAvailable(seconds: 5, fromEOF: true)
+                guard let self,
+                      !self.isStartingPlayback,
+                      !self.player.isAwaitingNewVideoFrame,
+                      Date() >= self.nextEpisodeTriggerAllowedAfter else {
+                    return
+                }
+                self.triggerNextEpisodeCountdownIfAvailable(seconds: 5, fromEOF: true)
             }
             .store(in: &cancellables)
 
@@ -463,9 +470,13 @@ public final class AppState: ObservableObject {
         player.$currentTime
             .sink { [weak self] time in
                 guard let self,
+                      !self.isStartingPlayback,
+                      !self.player.isAwaitingNewVideoFrame,
+                      Date() >= self.nextEpisodeTriggerAllowedAfter,
                       self.player.isPlaying,
                       self.nextEpisodeCandidate == nil,
-                      self.player.duration >= 60 else {
+                      self.player.duration >= 60,
+                      time >= 30 else {
                     return
                 }
                 let remaining = self.player.duration - time
@@ -4468,7 +4479,8 @@ public final class AppState: ObservableObject {
     }
 
     public func selectEpisode(season: Int, episode: Int) {
-        cancelNextEpisodeCountdown()
+        cancelNextEpisodeCountdown(rememberDismissed: false)
+        nextEpisodeTriggerAllowedAfter = Date().addingTimeInterval(3.5)
         skipDetectTask?.cancel()
         lastSkipDetectKey = nil
         activeSkipSegments = []
@@ -4476,6 +4488,9 @@ public final class AppState: ObservableObject {
         guard let session = tabManager.activeTab, let detail = activeDetail else { return }
         triedFallbackURLs.removeAll()
         streamDiagnosis = nil
+        // Немедленно останавливаем старый поток и сбрасываем currentTime/duration до 0,
+        // чтобы запоздалые тики/EOF от завершающейся серии не запустили повторный отсчёт для N+2.
+        player.prepareForTabSwitch(targetTime: 0, targetDuration: 0, stopCurrent: true)
         tabManager.updatePlaybackState(tabID: session.id, timestamp: 0, season: season, episode: episode)
         if let updated = tabManager.activeTab {
             isStartingPlayback = true
@@ -4717,10 +4732,16 @@ public final class AppState: ObservableObject {
 
     private func triggerNextEpisodeCountdownIfAvailable(seconds: Int = 5, fromEOF: Bool = false) {
         guard config.player.autoPlayNextEpisode,
+              !isStartingPlayback,
+              !player.isAwaitingNewVideoFrame,
+              Date() >= nextEpisodeTriggerAllowedAfter,
               let detail = activeDetail,
               let session = tabManager.activeTab,
               (!detail.seasons.isEmpty || detail.isSeriesPlayer),
               let next = detail.nextEpisode(afterSeason: session.season, episode: session.episode) else {
+            return
+        }
+        if !fromEOF && (player.duration < 60 || player.currentTime < 30) {
             return
         }
 
