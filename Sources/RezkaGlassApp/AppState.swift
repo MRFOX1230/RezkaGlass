@@ -1846,6 +1846,10 @@ public final class AppState: ObservableObject {
                     self.isLoadingCommentsInitial = false
                 }
             }
+            // Короткий дебаунс (220 мс): при быстром перелистывании верхних вкладок
+            // не занимаем последовательный NetworkRequestGate сетевыми запросами комментариев.
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            guard !Task.isCancelled, self.commentsLoadToken == token else { return }
             if let page1 = try? await self.catalogClient.fetchCommentsPage(postId: targetId, page: 1) {
                 guard !Task.isCancelled, self.commentsLoadToken == token else { return }
                 if var current = self.activeDetail, current.item.id == targetId {
@@ -1980,6 +1984,10 @@ public final class AppState: ObservableObject {
                     self.isLoadingIMDbRecommendations = false
                 }
             }
+
+            // Короткий дебаунс (220 мс): при быстром перелистывании вкладок не стартуем лишние запросы IMDb/AniList.
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            guard !Task.isCancelled, self.imdbRecsToken == token else { return }
 
             // 1. Определяем imdbId: берём со страницы тайтла или резолвим через публичный API IMDb (0 запросов к HDRezka)
             var resolvedImdbId = detail.imdbId
@@ -4135,7 +4143,9 @@ public final class AppState: ObservableObject {
             )
         }
 
-        isStartingPlayback = autoPlay
+        if isStartingPlayback != autoPlay {
+            isStartingPlayback = autoPlay
+        }
         if autoPlay {
             loadedPlayerTabID = session.id
             loadedPlayerContextKey = newContextKey
@@ -4154,8 +4164,12 @@ public final class AppState: ObservableObject {
         imdbRecsToken = UUID()
         cancelPendingCommentsLoad(resetPagination: true)
         lastSkipDetectKey = nil
-        activeSkipSegments = []
-        visibleSkipPromptID = nil
+        if !activeSkipSegments.isEmpty {
+            activeSkipSegments = []
+        }
+        if visibleSkipPromptID != nil {
+            visibleSkipPromptID = nil
+        }
 
         let cachedDetail = detailCache[session.titleId]
 
@@ -4165,13 +4179,14 @@ public final class AppState: ObservableObject {
                 targetDuration: session.duration,
                 stopCurrent: true
             )
+            let defaultPreset = config.enhancements.preset(for: session.contentType)
+            if player.activePreset != defaultPreset || player.activeInterpolation != config.enhancements.frameInterpolation {
+                player.applyEnhancement(preset: defaultPreset, interpolation: config.enhancements.frameInterpolation)
+            }
         }
-
-        let defaultPreset = config.enhancements.preset(for: session.contentType)
-        if player.activePreset != defaultPreset || player.activeInterpolation != config.enhancements.frameInterpolation {
-            player.applyEnhancement(preset: defaultPreset, interpolation: config.enhancements.frameInterpolation)
+        if streamDiagnosis != nil {
+            streamDiagnosis = nil
         }
-        streamDiagnosis = nil
         triedFallbackURLs.removeAll()
 
         if let cached = cachedDetail {
@@ -4829,6 +4844,10 @@ public final class AppState: ObservableObject {
     }
 
     private func loadStreamForSession(_ session: TabSession, detail: MediaDetail, autoPlay: Bool = false) {
+        let defaultPreset = config.enhancements.preset(for: session.contentType)
+        if player.activePreset != defaultPreset || player.activeInterpolation != config.enhancements.frameInterpolation {
+            player.applyEnhancement(preset: defaultPreset, interpolation: config.enhancements.frameInterpolation)
+        }
         let defaultDubId = detail.activeDubbingId ?? detail.dubbings.first?.id
         let translatorId = session.selectedDubbingId ?? defaultDubId ?? "111"
         let targetS = detail.isSeriesPlayer ? session.season : 1
@@ -5172,11 +5191,11 @@ public final class AppState: ObservableObject {
         return detailCacheDir.appendingPathComponent("\(safe).json")
     }
 
-    nonisolated private static func loadDetailFromDiskCache(titleId: String) -> MediaDetail? {
+    nonisolated private static func loadDetailFromDiskCache(titleId: String, maxAge: TimeInterval = 7 * 86_400) -> MediaDetail? {
         let url = detailDiskURL(for: titleId)
         guard let data = try? Data(contentsOf: url),
               let envelope = try? JSONDecoder().decode(DiskCachedDetail.self, from: data),
-              Date().timeIntervalSince(envelope.cachedAt) < 86_400 else {
+              Date().timeIntervalSince(envelope.cachedAt) < maxAge else {
             return nil
         }
         return envelope.detail

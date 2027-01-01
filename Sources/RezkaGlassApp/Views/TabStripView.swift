@@ -469,9 +469,21 @@ private struct TabDragOverlayView: NSViewRepresentable {
 
         private var dragStartScreenX: CGFloat = 0
         private var didStartDrag: Bool = false
+        private var isTrackingMouse: Bool = false
 
         override var mouseDownCanMoveWindow: Bool { false }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            super.viewWillMove(toWindow: newWindow)
+            if newWindow == nil && isTrackingMouse {
+                isTrackingMouse = false
+                if didStartDrag {
+                    didStartDrag = false
+                    onDragEnded?()
+                }
+            }
+        }
 
         override func hitTest(_ point: NSPoint) -> NSView? {
             let local = convert(point, from: superview)
@@ -484,49 +496,30 @@ private struct TabDragOverlayView: NSViewRepresentable {
         }
 
         override func mouseDown(with event: NSEvent) {
-            // Переключаем вкладку мгновенно на mouseDown (как в Safari/Chrome),
-            // не дожидаясь отпускания кнопки мыши и не теряя клик при микросдвиге курсора.
+            // Переключаем вкладку мгновенно на mouseDown без блокирующего `.eventTracking` цикла:
+            // SwiftUI получает управление сразу на ближайшем 120 Гц кадре, не дожидаясь `mouseUp`.
             if !isActive {
                 onSelect?()
             }
-            guard let win = self.window else { return }
-            let wasMovable = win.isMovable
-            win.isMovable = false
-            defer {
-                win.isMovable = wasMovable
-            }
-
+            isTrackingMouse = true
             dragStartScreenX = NSEvent.mouseLocation.x
             didStartDrag = false
+        }
 
-            // Монопольный цикл отслеживания AppKit (как в Safari/Chrome):
-            // пока зажата кнопка мыши на вкладке, ни NSWindow, ни NSTitlebarView, ни NSScrollView
-            // не могут перехватить drag и сдвинуть окно.
-            win.trackEvents(
-                matching: [.leftMouseDragged, .leftMouseUp],
-                timeout: NSEvent.foreverDuration,
-                mode: .eventTracking
-            ) { [weak self] trackedEvent, stop in
-                guard let self, let trackedEvent else {
-                    stop.pointee = true
-                    return
-                }
-                switch trackedEvent.type {
-                case .leftMouseDragged:
-                    let dx = NSEvent.mouseLocation.x - self.dragStartScreenX
-                    if !self.didStartDrag && abs(dx) >= 5 {
-                        self.didStartDrag = true
-                    }
-                    if self.didStartDrag {
-                        self.onDragChanged?(dx)
-                    }
-                case .leftMouseUp:
-                    stop.pointee = true
-                default:
-                    break
-                }
+        override func mouseDragged(with event: NSEvent) {
+            guard isTrackingMouse else { return }
+            let dx = NSEvent.mouseLocation.x - dragStartScreenX
+            if !didStartDrag && abs(dx) >= 5 {
+                didStartDrag = true
             }
+            if didStartDrag {
+                onDragChanged?(dx)
+            }
+        }
 
+        override func mouseUp(with event: NSEvent) {
+            guard isTrackingMouse else { return }
+            isTrackingMouse = false
             if didStartDrag {
                 didStartDrag = false
                 onDragEnded?()

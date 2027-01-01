@@ -927,37 +927,54 @@ public final class MPVEngine: ObservableObject {
         if isHoldSpeedActive {
             endHoldSpeed()
         }
+        let wasActive = currentStreamURL != nil
+            || isPlaying
+            || isBuffering
+            || isAwaitingNewVideoFrame
+            || pendingLoad != nil
+            || telemetryTimer != nil
         telemetryTimer?.invalidate()
         telemetryTimer = nil
         pendingLoad = nil
-        pendingSubtitles = []
-        if mpv != nil {
+        if !pendingSubtitles.isEmpty {
+            pendingSubtitles = []
+        }
+        if wasActive && mpv != nil {
             runCommand(["stop"])
             setPropertyAsync("pause", flag: true)
         }
-        currentStreamURL = nil
+        if currentStreamURL != nil { currentStreamURL = nil }
         didReportEOFForCurrentStream = false
-        isPlaying = false
-        isAwaitingNewVideoFrame = false
-        isBuffering = false
-        lastStreamError = nil
-        lastFailureEvent = nil
-        currentTime = max(0, preserveTime)
-        if preserveDuration > 0 {
+        if isPlaying { isPlaying = false }
+        if isAwaitingNewVideoFrame { isAwaitingNewVideoFrame = false }
+        if isBuffering { isBuffering = false }
+        if lastStreamError != nil { lastStreamError = nil }
+        if lastFailureEvent != nil { lastFailureEvent = nil }
+        let clampedTime = max(0, preserveTime)
+        if abs(currentTime - clampedTime) >= 0.05 {
+            currentTime = clampedTime
+        }
+        if preserveDuration > 0 && abs(duration - preserveDuration) >= 0.05 {
             duration = preserveDuration
         }
-        throttleState.resetTimePos(currentTime)
-        throttleState.resetVideoDimensions()
-        lastVideoWidth = 0
-        lastVideoHeight = 0
-        telemetry.videoResolution = "—"
+        throttleState.resetTimePos(clampedTime)
+        if wasActive || lastVideoWidth != 0 || lastVideoHeight != 0 {
+            throttleState.resetVideoDimensions()
+            lastVideoWidth = 0
+            lastVideoHeight = 0
+        }
+        if telemetry.videoResolution != "—" {
+            telemetry.videoResolution = "—"
+        }
         if isUpscalerBypassedForHighRes {
             isUpscalerBypassedForHighRes = false
             applyEffectiveEnhancementToMPV()
         }
-        activeGLLayer?.isAsynchronous = false
-        activeGLLayer?.setDisplayLinkPlaying(false)
-        activeGLLayer?.setBlankFrame(true)
+        if wasActive {
+            activeGLLayer?.isAsynchronous = false
+            activeGLLayer?.setDisplayLinkPlaying(false)
+            activeGLLayer?.setBlankFrame(true)
+        }
     }
 
     public func togglePlayPause() {

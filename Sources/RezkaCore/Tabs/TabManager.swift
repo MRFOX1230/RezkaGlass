@@ -87,9 +87,17 @@ public final class TabManager: ObservableObject {
 
     public func selectTab(id: UUID) {
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
+        let unreadChanged = tabs[idx].unreadUpdateCount != 0
+        guard activeTabID != id || unreadChanged else { return }
+        suppressTabsPublish = !unreadChanged
         tabs[idx].lastAccessedAt = Date()
-        tabs[idx].unreadUpdateCount = 0
-        activeTabID = id
+        if unreadChanged {
+            tabs[idx].unreadUpdateCount = 0
+        }
+        suppressTabsPublish = false
+        if activeTabID != id {
+            activeTabID = id
+        }
         save()
     }
 

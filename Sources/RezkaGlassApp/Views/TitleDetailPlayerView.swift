@@ -69,76 +69,81 @@ struct TitleDetailPlayerView: View {
                             .frame(maxWidth: 1240, alignment: .leading)
                             .frame(maxWidth: .infinity)
 
-                        // 4. Блок встроенного плеера libmpv
+                        // 4. Блок встроенного плеера libmpv (в обычном VStack, чтобы не демонтировался при скролле вниз)
                         playerBlock(detail)
                             .padding(.horizontal, 36)
                             .frame(maxWidth: 1240, alignment: .leading)
                             .frame(maxWidth: .infinity)
                             .id(playerAnchorID)
 
-                        // 5. Сетка серий + График выхода серий
-                        if !detail.seasons.isEmpty || !detail.releasedEpisodes.isEmpty {
-                            episodesAndScheduleBlock(detail, scrollProxy: scrollProxy)
-                                .padding(.horizontal, 36)
-                                .frame(maxWidth: 1240, alignment: .leading)
-                                .frame(maxWidth: .infinity)
-                        }
-
-                        // 6. Все части франшизы
-                        if let franchise = detail.franchise, !franchise.parts.isEmpty {
-                            franchiseBlock(franchise)
-                                .padding(.horizontal, 36)
-                                .frame(maxWidth: 1240, alignment: .leading)
-                                .frame(maxWidth: .infinity)
-                        }
-
-                        // 7. Рекомендации («Смотрите также» — скрыты в офлайн-режиме)
-                        if !appState.isActiveTabOffline && (!appState.imdbRecommendations.isEmpty || appState.isLoadingIMDbRecommendations || appState.imdbVerificationURL != nil) {
-                            recommendationsBlock(detail)
-                                .padding(.horizontal, 36)
-                                .frame(maxWidth: 1240, alignment: .leading)
-                                .frame(maxWidth: .infinity)
-                        }
-
-                        // 8. Отзывы зрителей — скрыты в офлайн-режиме
-                        if !appState.isActiveTabOffline {
-                            let contentColW = max(320, min(1240, viewportW) - 72)
-                            VStack(spacing: 12) {
-                                reviewsHeaderRow(detail)
-                                    .frame(width: contentColW, alignment: .leading)
-
-                                // Ленивый рендер отзывов: при переключении вкладок вверху страницы
-                                // не создаются десятки невидимых карточек отзывов на Main Thread.
-                                if !detail.reviews.isEmpty {
-                                    LazyVStack(spacing: 10) {
-                                        ForEach(detail.reviews) { rev in
-                                            ReviewRowView(
-                                                review: rev,
-                                                contentWidth: contentColW,
-                                                palette: palette,
-                                                onToggleLike: {
-                                                    appState.toggleLikeOnReview(rev)
-                                                }
-                                            )
-                                            .equatable()
-                                        }
-                                    }
-                                    .frame(width: contentColW, alignment: .leading)
-                                }
-
-                                if appState.hasMoreComments {
-                                    reviewsLoadMoreRow
-                                        .padding(.top, 4)
-                                        .padding(.bottom, 34)
-                                        .frame(width: contentColW, alignment: .leading)
-                                } else {
-                                    Color.clear.frame(height: 24)
-                                }
+                        // Нижние секции рендерятся лениво в LazyVStack: при переключении верхних вкладок
+                        // они не строятся синхронно на Main Thread, пока пользователь не прокрутит страницу вниз.
+                        LazyVStack(spacing: 24) {
+                            // 5. Сетка серий + График выхода серий
+                            if !detail.seasons.isEmpty || !detail.releasedEpisodes.isEmpty {
+                                episodesAndScheduleBlock(detail, scrollProxy: scrollProxy)
+                                    .padding(.horizontal, 36)
+                                    .frame(maxWidth: 1240, alignment: .leading)
+                                    .frame(maxWidth: .infinity)
                             }
-                            .frame(width: viewportW, alignment: .center)
-                        } else {
-                            Color.clear.frame(height: 28)
+
+                            // 6. Все части франшизы
+                            if let franchise = detail.franchise, !franchise.parts.isEmpty {
+                                franchiseBlock(franchise)
+                                    .padding(.horizontal, 36)
+                                    .frame(maxWidth: 1240, alignment: .leading)
+                                    .frame(maxWidth: .infinity)
+                            }
+
+                            // 7. Рекомендации («Смотрите также» — скрыты в офлайн-режиме)
+                            if !appState.isActiveTabOffline && (!appState.imdbRecommendations.isEmpty || appState.isLoadingIMDbRecommendations || appState.imdbVerificationURL != nil) {
+                                recommendationsBlock(detail)
+                                    .padding(.horizontal, 36)
+                                    .frame(maxWidth: 1240, alignment: .leading)
+                                    .frame(maxWidth: .infinity)
+                            }
+
+                            // 8. Отзывы зрителей — скрыты в офлайн-режиме
+                            if !appState.isActiveTabOffline {
+                                let contentColW = max(320, min(1240, viewportW) - 72)
+                                VStack(spacing: 12) {
+                                    reviewsHeaderRow(detail)
+                                        .frame(width: contentColW, alignment: .leading)
+
+                                    // Ленивый рендер отзывов: при переключении вкладок вверху страницы
+                                    // не создаются десятки невидимых карточек отзывов на Main Thread.
+                                    if !detail.reviews.isEmpty {
+                                        LazyVStack(spacing: 10) {
+                                            ForEach(detail.reviews) { rev in
+                                                ReviewRowView(
+                                                    review: rev,
+                                                    contentWidth: contentColW,
+                                                    palette: palette,
+                                                    onToggleLike: {
+                                                        appState.toggleLikeOnReview(rev)
+                                                    }
+                                                )
+                                                .equatable()
+                                            }
+                                        }
+                                        .frame(width: contentColW, alignment: .leading)
+                                    }
+
+                                    if appState.hasMoreComments {
+                                        reviewsLoadMoreRow
+                                            .padding(.top, 4)
+                                            .padding(.bottom, 34)
+                                            .frame(width: contentColW, alignment: .leading)
+                                    } else {
+                                        Color.clear.frame(height: 24)
+                                    }
+                                }
+                                .frame(width: viewportW, alignment: .center)
+                            } else {
+                                Color.clear.frame(height: 28)
+                            }
                         }
+                        .frame(width: viewportW, alignment: .top)
                     }
                     .frame(width: viewportW, alignment: .top)
                     .background(
@@ -1194,11 +1199,12 @@ struct TitleDetailPlayerView: View {
             return detail.releasedEpisodes
         }()
 
+        let downloadedAvailability = downloadManager.downloadedEpisodeSnapshot(for: detail.item.id)
+
         return VStack(alignment: .leading, spacing: 22) {
             if let activeSeason {
                 let activeDubId = tabManager.activeTab?.selectedDubbingId ?? detail.activeDubbingId ?? detail.dubbings.first?.id ?? "111"
                 let remainingForTitle = downloadManager.remainingEpisodesCount(for: detail.item.id)
-                let downloadedAvailability = downloadManager.downloadedEpisodeSnapshot(for: detail.item.id)
                 let downloadedInSeasonCount = activeSeason.episodes.filter {
                     downloadedAvailability.isDownloaded(season: $0.season, episode: $0.episode, dubbingId: activeDubId)
                 }.count
@@ -1421,7 +1427,7 @@ struct TitleDetailPlayerView: View {
                                                 .foregroundStyle(palette.secondaryText)
                                         }
 
-                                        if downloadManager.isEpisodeDownloaded(titleId: detail.item.id, season: row.season, episode: row.episode) {
+                                        if downloadedAvailability.isDownloaded(season: row.season, episode: row.episode) {
                                             Label("Скачано", systemImage: "internaldrive.fill")
                                                 .font(.system(size: 11.5, weight: .semibold))
                                                 .foregroundStyle(.green)
