@@ -1305,17 +1305,23 @@ struct TitleDetailPlayerView: View {
         activeDubId: String,
         downloadedAvailability: DownloadedEpisodeAvailability
     ) -> some View {
-        let remainingForTitle = downloadManager.remainingEpisodesCount(for: detail.item.id)
+        let remainingForDubbing = downloadManager.remainingEpisodesCount(for: detail.item.id, dubbingId: activeDubId)
         let downloadedInSeasonCount = activeSeason.episodes.filter {
             downloadedAvailability.isDownloaded(season: $0.season, episode: $0.episode, dubbingId: activeDubId)
         }.count
+        let totalDownloadedDubbingsCount = downloadManager.offlineRecord(for: detail.item.id)?.downloadedDubbingIds.count ?? 0
 
         return HStack(spacing: 12) {
             Text("Серии (\(activeSeason.number) сезон)")
                 .font(.system(size: 18.5, weight: .bold))
                 .foregroundStyle(palette.primaryText)
             if downloadedInSeasonCount > 0 {
-                Label("Скачано: \(downloadedInSeasonCount) из \(activeSeason.episodes.count)", systemImage: "internaldrive.fill")
+                Label(
+                    totalDownloadedDubbingsCount > 1
+                        ? "Скачано в этой озвучке: \(downloadedInSeasonCount) из \(activeSeason.episodes.count)"
+                        : "Скачано: \(downloadedInSeasonCount) из \(activeSeason.episodes.count)",
+                    systemImage: "internaldrive.fill"
+                )
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.green)
                     .padding(.horizontal, 9)
@@ -1332,14 +1338,14 @@ struct TitleDetailPlayerView: View {
                 let isEntireSeasonDownloaded = !seasonEpisodes.isEmpty && downloadedInSeasonCount == seasonEpisodes.count
                 let remainingToDownloadInSeason = max(0, seasonEpisodes.count - downloadedInSeasonCount)
 
-                if remainingForTitle > 0 {
+                if remainingForDubbing > 0 {
                     Button {
                         tabManager.showCatalogHome()
                         appState.selectedSection = .downloads
                     } label: {
                         HStack(spacing: 6) {
                             ProgressView().controlSize(.mini)
-                            Text("В очереди: \(remainingForTitle)")
+                            Text("В очереди: \(remainingForDubbing)")
                                 .font(.system(size: 12.5, weight: .semibold))
                         }
                         .foregroundStyle(palette.accent)
@@ -1829,7 +1835,6 @@ private struct UnwatchedVideoPreviewOverlay: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var tabManager: TabManager
     @EnvironmentObject private var player: MPVEngine
-    @EnvironmentObject private var downloadManager: DownloadManager
     let posterURL: URL?
 
     @LocalState private var hasStartedForCurrentStream = false
@@ -1837,6 +1842,10 @@ private struct UnwatchedVideoPreviewOverlay: View {
     private var savedTabSnapshot: NSImage? {
         guard let activeID = tabManager.activeTabID else { return nil }
         return appState.tabFrameSnapshots[activeID]
+    }
+
+    private var knownTimestamp: Double {
+        max(player.currentTime, tabManager.activeTab?.playbackTimestamp ?? 0)
     }
 
     private var showSnapshotDuringLoad: Bool {
@@ -1850,7 +1859,8 @@ private struct UnwatchedVideoPreviewOverlay: View {
     private var showPosterForUnwatched: Bool {
         !hasStartedForCurrentStream
             && !player.isPlaying
-            && player.currentTime < 0.5
+            && player.currentStreamURL == nil
+            && knownTimestamp < 0.5
             && appState.streamDiagnosis == nil
             && player.lastStreamError == nil
             && player.isLibMPVAvailable
@@ -1858,7 +1868,7 @@ private struct UnwatchedVideoPreviewOverlay: View {
 
     var body: some View {
         Group {
-            if showSnapshotDuringLoad, let snapshot = savedTabSnapshot, player.currentTime >= 0.5 {
+            if showSnapshotDuringLoad, let snapshot = savedTabSnapshot, knownTimestamp >= 0.5 {
                 Image(nsImage: snapshot)
                     .resizable()
                     .scaledToFill()
@@ -1889,36 +1899,38 @@ private struct UnwatchedVideoPreviewOverlay: View {
                 .allowsHitTesting(false)
             }
         }
-        .onChange(of: player.currentStreamURL) { _, _ in
-            hasStartedForCurrentStream = false
+        .onChange(of: player.currentStreamURL) { _, newURL in
+            if newURL == nil {
+                hasStartedForCurrentStream = false
+            }
         }
         .onChange(of: player.isPlaying) { _, playing in
             if playing {
                 hasStartedForCurrentStream = true
             }
         }
-        .onChange(of: player.currentTime) { _, time in
-            if time >= 0.5 {
+        .onChange(of: player.isAwaitingNewVideoFrame) { wasWaiting, isWaiting in
+            if wasWaiting && !isWaiting && player.currentStreamURL != nil {
                 hasStartedForCurrentStream = true
             }
         }
     }
 }
 
-/// Изолированный мини-индикатор прогресса текущей серии (подписывается на `MPVEngine` точечно,
-/// чтобы не перерисовывать всю 1600-строчную страницу тайтла при каждом тике `currentTime`).
+/// Изолированный мини-индикатор прогресса текущей серии (подписывается на `MPVTimelineState` точечно,
+/// чтобы не перерисовывать всю страницу тайтла при каждом тике `currentTime`).
 private struct ActiveEpisodeProgressBar: View {
-    @EnvironmentObject private var player: MPVEngine
+    @EnvironmentObject private var timeline: MPVTimelineState
 
     var body: some View {
-        if player.duration > 0 {
+        if timeline.duration > 0 {
             GeometryReader { geo in
                 Capsule()
                     .fill(Color.white.opacity(0.25))
                     .overlay(alignment: .leading) {
                         Capsule()
                             .fill(Color.white)
-                            .frame(width: max(4, geo.size.width * min(max(player.currentTime / player.duration, 0), 1)))
+                            .frame(width: max(4, geo.size.width * min(max(timeline.currentTime / timeline.duration, 0), 1)))
                     }
             }
             .frame(height: 3.5)

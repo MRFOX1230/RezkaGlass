@@ -581,6 +581,7 @@ struct SettingsView: View {
 private struct MPVDiagnosticsSettingsSection: View {
     @Environment(\.themePalette) private var palette
     @EnvironmentObject private var player: MPVEngine
+    @EnvironmentObject private var metrics: MPVMetricsState
     @Binding var customLibMPVPath: String
     @LocalState private var showDiagnostics: Bool = false
 
@@ -594,7 +595,7 @@ private struct MPVDiagnosticsSettingsSection: View {
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(palette.primaryText)
                 Spacer()
-                Button(showDiagnostics ? "Скрыть логи" : "Показать логи (\(player.diagnosticLogs.count))") {
+                Button(showDiagnostics ? "Скрыть логи" : "Показать логи (\(metrics.diagnosticLogs.count))") {
                     showDiagnostics.toggle()
                 }
                 .buttonStyle(.bordered)
@@ -607,7 +608,7 @@ private struct MPVDiagnosticsSettingsSection: View {
             if showDiagnostics {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 4) {
-                        ForEach(Array(player.diagnosticLogs.enumerated()), id: \.offset) { _, line in
+                        ForEach(Array(metrics.diagnosticLogs.enumerated()), id: \.offset) { _, line in
                             Text(line)
                                 .font(.system(size: 12, design: .monospaced))
                                 .foregroundStyle(palette.primaryText.opacity(0.85))

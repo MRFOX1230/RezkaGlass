@@ -109,6 +109,14 @@ public struct OfflineTitleRecord: Identifiable, Codable, Hashable, Sendable {
         Set(episodes.map(\.dubbingId))
     }
 
+    public var uniqueEpisodeCount: Int {
+        var pairs = Set<String>()
+        for ep in episodes {
+            pairs.insert("\(ep.season)|\(ep.episode)")
+        }
+        return pairs.count
+    }
+
     public var downloadedDubbingNames: [String] {
         var seen = Set<String>()
         var result: [String] = []
@@ -213,12 +221,19 @@ public struct OfflineTitleRecord: Identifiable, Codable, Hashable, Sendable {
         )
     }
 
+    /// Находит скачанную серию:
+    /// - Если передан конкретный `dubbingId`, ищет СТРОГО эту озвучку (возвращает `nil`, если именно эта озвучка ещё не скачана —
+    ///   это позволяет скачивать одни и те же серии в любом количестве разных озвучек).
+    /// - Если `dubbingId == nil`, возвращает любую доступную скачанную озвучку данной серии.
     public func findDownloadedEpisode(season: Int, episode: Int, dubbingId: String?) -> DownloadedEpisodeRecord? {
-        if let dubbingId,
-           let exact = episodes.first(where: { $0.season == season && $0.episode == episode && $0.dubbingId == dubbingId && $0.fileExistsOnDisk }) {
-            return exact
+        if let dubbingId {
+            return episodes.first(where: {
+                $0.season == season && $0.episode == episode && $0.dubbingId == dubbingId && $0.fileExistsOnDisk
+            })
         }
-        return episodes.first(where: { $0.season == season && $0.episode == episode && $0.fileExistsOnDisk })
+        return episodes.first(where: {
+            $0.season == season && $0.episode == episode && $0.fileExistsOnDisk
+        })
     }
 }
 
@@ -295,23 +310,150 @@ public enum OfflineDownloadsStore {
         directory.appendingPathComponent(".rezkaglass_index.json")
     }
 
+    /// Очищает имя файла или папки от недопустимых символов файловой системы macOS / exFAT / APFS.
+    public static func sanitizeFileName(_ raw: String) -> String {
+        let invalid = CharacterSet(charactersIn: "/:\\?%*|\"<>")
+        let cleaned = raw.components(separatedBy: invalid).joined(separator: " ")
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? "Озвучка" : String(cleaned.prefix(80))
+    }
+
+    /// Формирует имя подпапки озвучки внутри папки тайтла (`<Папка тайтла>/<Папка озвучки>/...`).
+    /// Если у тайтла есть две разные озвучки с одинаковым названием, но разными `dubbingId`, добавляет ` [id]`.
+    public static func dubbingFolderName(
+        dubbingName: String,
+        dubbingId: String,
+        existingEpisodes: [DownloadedEpisodeRecord] = [],
+        allDubbings: [DubbingTrack] = []
+    ) -> String {
+        let baseName = sanitizeFileName(dubbingName.isEmpty ? "Основная озвучка" : dubbingName)
+        let hasCollisionInDetail = allDubbings.contains {
+            $0.id != dubbingId && sanitizeFileName($0.name).caseInsensitiveCompare(baseName) == .orderedSame
+        }
+        let hasCollisionInEpisodes = existingEpisodes.contains {
+            $0.dubbingId != dubbingId && sanitizeFileName($0.dubbingName).caseInsensitiveCompare(baseName) == .orderedSame
+        }
+        if hasCollisionInDetail || hasCollisionInEpisodes {
+            let safeId = sanitizeFileName(dubbingId)
+            return "\(baseName) [\(safeId)]"
+        }
+        return baseName
+    }
+
     public static func load(in directory: URL) -> [OfflineTitleRecord] {
         let dirPath = directory.standardizedFileURL.path
         let perFolderURL = indexURL(in: directory)
         if let data = try? Data(contentsOf: perFolderURL),
            let records = try? JSONDecoder().decode([OfflineTitleRecord].self, from: data) {
-            return filterExisting(records, inDirectoryPath: dirPath)
+            let (migrated, didMigrate) = migrateFlatEpisodesToDubbingFolders(records, inDirectory: directory)
+            let filtered = filterExisting(migrated, inDirectoryPath: dirPath)
+            if didMigrate {
+                save(filtered, in: directory)
+            }
+            return filtered
         }
         // Мягкая миграция из старого глобального индекса: берём только те записи, чьи файлы реально лежат в `directory`
         if let legacyData = try? Data(contentsOf: legacyGlobalIndexURL),
            let legacyRecords = try? JSONDecoder().decode([OfflineTitleRecord].self, from: legacyData) {
             let matching = filterExisting(legacyRecords, inDirectoryPath: dirPath)
-            if !matching.isEmpty {
-                save(matching, in: directory)
+            let (migrated, _) = migrateFlatEpisodesToDubbingFolders(matching, inDirectory: directory)
+            let filtered = filterExisting(migrated, inDirectoryPath: dirPath)
+            if !filtered.isEmpty {
+                save(filtered, in: directory)
             }
-            return matching
+            return filtered
         }
         return []
+    }
+
+    /// Автоматически раскладывает ранее скачанные файлы из плоской папки `<Тайтл>/<Серия.mp4>`
+    /// по подпапкам озвучек `<Тайтл>/<Озвучка>/<Серия.mp4>` за O(1) rename на том же томе без повторного скачивания.
+    private static func migrateFlatEpisodesToDubbingFolders(
+        _ records: [OfflineTitleRecord],
+        inDirectory directory: URL
+    ) -> ([OfflineTitleRecord], Bool) {
+        let rootStdPath = directory.standardizedFileURL.path
+        let fm = FileManager.default
+        var didChangeAny = false
+        var updatedRecords: [OfflineTitleRecord] = []
+        updatedRecords.reserveCapacity(records.count)
+
+        for var rec in records {
+            var updatedEpisodes: [DownloadedEpisodeRecord] = []
+            updatedEpisodes.reserveCapacity(rec.episodes.count)
+
+            for ep in rec.episodes {
+                let epURL = URL(fileURLWithPath: ep.localFilePath).standardizedFileURL
+                let parentDir = epURL.deletingLastPathComponent()
+                let grandParentPath = parentDir.deletingLastPathComponent().standardizedFileURL.path
+
+                // Если родитель файла лежит прямо в корневой папке загрузок, значит файл лежит плоско в `<Тайтл>/`
+                guard grandParentPath == rootStdPath, fm.fileExists(atPath: epURL.path) else {
+                    updatedEpisodes.append(ep)
+                    continue
+                }
+
+                let dubFolder = dubbingFolderName(
+                    dubbingName: ep.dubbingName,
+                    dubbingId: ep.dubbingId,
+                    existingEpisodes: rec.episodes,
+                    allDubbings: rec.detailSnapshot.dubbings
+                )
+                let dubDir = parentDir.appendingPathComponent(dubFolder, isDirectory: true)
+                do {
+                    try fm.createDirectory(at: dubDir, withIntermediateDirectories: true)
+                    let destEpURL = dubDir.appendingPathComponent(epURL.lastPathComponent)
+                    if destEpURL.standardizedFileURL.path != epURL.path {
+                        if !fm.fileExists(atPath: destEpURL.path) {
+                            try fm.moveItem(at: epURL, to: destEpURL)
+                        }
+                        var migratedSubs: [DownloadedSubtitleRecord] = []
+                        for sub in ep.subtitleLocalPaths {
+                            let subURL = URL(fileURLWithPath: sub.localFilePath).standardizedFileURL
+                            if subURL.deletingLastPathComponent().standardizedFileURL.path == parentDir.standardizedFileURL.path,
+                               fm.fileExists(atPath: subURL.path) {
+                                let destSubURL = dubDir.appendingPathComponent(subURL.lastPathComponent)
+                                if !fm.fileExists(atPath: destSubURL.path) {
+                                    try? fm.moveItem(at: subURL, to: destSubURL)
+                                }
+                                let finalSubPath = fm.fileExists(atPath: destSubURL.path) ? destSubURL.path : sub.localFilePath
+                                migratedSubs.append(DownloadedSubtitleRecord(language: sub.language, localFilePath: finalSubPath))
+                            } else {
+                                migratedSubs.append(sub)
+                            }
+                        }
+                        let migratedEp = DownloadedEpisodeRecord(
+                            id: ep.id,
+                            titleId: ep.titleId,
+                            season: ep.season,
+                            episode: ep.episode,
+                            episodeTitle: ep.episodeTitle,
+                            dubbingId: ep.dubbingId,
+                            dubbingName: ep.dubbingName,
+                            quality: ep.quality,
+                            localFilePath: destEpURL.path,
+                            subtitleLocalPaths: migratedSubs,
+                            fileSizeBytes: ep.fileSizeBytes,
+                            downloadedAt: ep.downloadedAt
+                        )
+                        updatedEpisodes.append(migratedEp)
+                        didChangeAny = true
+                    } else {
+                        updatedEpisodes.append(ep)
+                    }
+                } catch {
+                    updatedEpisodes.append(ep)
+                }
+            }
+
+            rec.episodes = updatedEpisodes
+            updatedRecords.append(rec)
+        }
+
+        return (updatedRecords, didChangeAny)
     }
 
     public static func save(_ records: [OfflineTitleRecord], in directory: URL) {

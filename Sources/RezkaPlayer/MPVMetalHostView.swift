@@ -82,7 +82,11 @@ public final class MPVOpenGLLayer: CAOpenGLLayer {
         if changed {
             resetOpticalFlowHistory()
         }
-        if mode != .off {
+        if mode == .off {
+            if changed {
+                teardownFrameGenResources()
+            }
+        } else {
             if #available(macOS 15.4, *), let neural = resolveNeuralGen() {
                 neural.prewarm(mode: mode)
             }
@@ -94,6 +98,26 @@ public final class MPVOpenGLLayer: CAOpenGLLayer {
         if #available(macOS 15.4, *), let neural = neuralGenBox as? AppleNeuralFrameGen {
             neural.resetHistory()
         }
+    }
+
+    /// Освобождает все FBO, `IOSurface`-текстуры, GLSL-программы и сессию `VTFrameProcessor` из `sharedGLContext`.
+    func teardownFrameGenResources() {
+        let neuralBox = neuralGenBox
+        neuralGenBox = nil
+        if let glCtx = sharedGLContext {
+            CGLLockContext(glCtx)
+            CGLSetCurrentContext(glCtx)
+            fallbackGLSLGen.teardownGLResources()
+            if #available(macOS 15.4, *), let neural = neuralBox as? AppleNeuralFrameGen {
+                neural.teardownGLResources()
+            }
+            glFlush()
+            CGLUnlockContext(glCtx)
+        }
+    }
+
+    deinit {
+        teardownFrameGenResources()
     }
 
     private var isPlayingForDisplayLink: Bool {
@@ -358,6 +382,8 @@ public final class MPVMetalNSView: NSView {
 
     private let glLayer = MPVOpenGLLayer()
     private var trackingArea: NSTrackingArea?
+    private var lastSyncedBoundsSize: CGSize = .zero
+    private var lastSyncedScale: CGFloat = 0
 
     private var mouseHoldTimer: Timer?
     private var mouseHoldWatchdogTimer: Timer?
@@ -456,25 +482,28 @@ public final class MPVMetalNSView: NSView {
             cancelMouseHold()
             cancelSpaceHold()
             removeSpacebarMonitors()
+            lastSyncedBoundsSize = .zero
+            lastSyncedScale = 0
             glLayer.isAsynchronous = false
             glLayer.setDisplayLinkPlaying(false)
+            glLayer.teardownFrameGenResources()
             MainActor.assumeIsolated {
                 engine?.detachLayer(glLayer)
             }
         } else {
             installSpacebarMonitors()
-            syncScaleAndAttach()
+            syncScaleAndAttach(forceDisplay: true)
         }
     }
 
     public override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        syncScaleAndAttach()
+        syncScaleAndAttach(forceDisplay: true)
     }
 
     public override func layout() {
         super.layout()
-        syncScaleAndAttach()
+        syncScaleAndAttach(forceDisplay: false)
     }
 
     func reattachIfVisible() {
@@ -484,23 +513,33 @@ public final class MPVMetalNSView: NSView {
         }
     }
 
-    private func syncScaleAndAttach() {
+    private func syncScaleAndAttach(forceDisplay: Bool) {
         guard bounds.width > 1, bounds.height > 1 else { return }
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        glLayer.frame = bounds
-        if glLayer.contentsScale != scale {
-            glLayer.contentsScale = scale
+        let sizeChanged = abs(bounds.width - lastSyncedBoundsSize.width) > 0.5
+            || abs(bounds.height - lastSyncedBoundsSize.height) > 0.5
+        let scaleChanged = abs(scale - lastSyncedScale) > 0.01
+
+        if sizeChanged || scaleChanged {
+            lastSyncedBoundsSize = bounds.size
+            lastSyncedScale = scale
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            glLayer.frame = bounds
+            if glLayer.contentsScale != scale {
+                glLayer.contentsScale = scale
+            }
+            CATransaction.commit()
         }
-        CATransaction.commit()
 
         if window != nil && !isHiddenOrHasHiddenAncestor {
             MainActor.assumeIsolated {
                 engine?.attachLayer(glLayer)
             }
         }
-        glLayer.setNeedsDisplay()
+        if forceDisplay || sizeChanged || scaleChanged {
+            glLayer.setNeedsDisplay()
+        }
     }
 
     // MARK: - Удержание ЛКМ для 2x (~200 мс) и надёжная обработка мыши/тачпада

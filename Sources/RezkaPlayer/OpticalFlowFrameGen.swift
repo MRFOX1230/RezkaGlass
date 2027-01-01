@@ -79,6 +79,23 @@ final class OpticalFlowFrameGen {
         lastRenderedPhaseBucket = -1
     }
 
+    /// Освобождает все OpenGL FBO, текстуры, VAO и шейдеры в текущем активном `CGLContextObj`.
+    func teardownGLResources() {
+        resetHistory()
+        deleteFramebuffersOnly()
+        if flowEstProgram != 0 { glDeleteProgram(flowEstProgram); flowEstProgram = 0 }
+        if flowMedianProgram != 0 { glDeleteProgram(flowMedianProgram); flowMedianProgram = 0 }
+        if flowGuidedProgram != 0 { glDeleteProgram(flowGuidedProgram); flowGuidedProgram = 0 }
+        if synthProgram != 0 { glDeleteProgram(synthProgram); synthProgram = 0 }
+        if copyRectProgram != 0 { glDeleteProgram(copyRectProgram); copyRectProgram = 0 }
+        if vao != 0 { glDeleteVertexArrays(1, &vao); vao = 0 }
+        frameWidth = 0
+        frameHeight = 0
+        flowWidth = 0
+        flowHeight = 0
+        isInitialized = false
+    }
+
     /// Подготавливает пару кадров для GPU-синтеза извне (из ring-буфера Neural-конвейера).
     /// Это позволяет нейросети и GPU-фолбэку рисовать **одну и ту же пару** `(A, B)`:
     /// если ML-кадр не успел к такту vsync, GPU-шейдер синтезирует кадр ровно для той же фазы

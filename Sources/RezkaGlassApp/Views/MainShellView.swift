@@ -399,7 +399,11 @@ struct MainShellView: View {
                             // «Главная» и текущий/последний активный раздел остаются прогретыми в ZStack
                             // (мгновенный возврат из вкладок плеера с сохранением позиции скролла без накопления тысяч скрытых слоёв всех разделов).
                             let activeSection: SidebarSection? = (tabManager.activeTabID == nil) ? appState.selectedSection : nil
+                            // Когда открыта вкладка видео/тайтла (`activeTabID != nil`), НЕ держим в окне второй фоновый раздел
+                            // с сотнями строк и `NSTrackingArea` под `TitleDetailPlayerView`: остаётся только лёгкая замороженная «Главная»,
+                            // а вторичный раздел мгновенно монтируется из памяти при возврате из вкладки.
                             let keptSecondary: SidebarSection? = {
+                                guard tabManager.activeTabID == nil else { return nil }
                                 if appState.selectedSection != .home && appState.selectedSection != .settings {
                                     return appState.selectedSection
                                 }
@@ -493,6 +497,7 @@ struct MainShellView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
+                .opacity(appState.isPlayerFullscreen && tabManager.activeTabID != nil ? 0 : 1)
                 .allowsHitTesting(!appState.isPlayerFullscreen)
 
                 if appState.isPlayerFullscreen && tabManager.activeTabID != nil {

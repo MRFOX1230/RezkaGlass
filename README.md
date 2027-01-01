@@ -82,7 +82,7 @@ brew install mpv
 ```
 
 ### 2. Скачайте готовый `.dmg` из раздела [Releases](../../releases)
-1. Скачайте `RezkaGlass-1.1.0-arm64.dmg`.
+1. Скачайте `RezkaGlass-1.2.0-arm64.dmg`.
 2. Откройте `.dmg` и перетащите **RezkaGlass.app** в папку **Applications**.
 3. При первом запуске (если macOS покажет предупреждение о неподписанном разработчике) откройте через **Правый клик → Открыть** или выполните:
    ```bash
@@ -99,13 +99,13 @@ brew install mpv
 git clone https://github.com/MRFOX1230/RezkaGlass.git
 cd RezkaGlass
 
-# Запуск всех 30 юнит- и рендер-тестов
+# Запуск всех 36 юнит- и рендер-тестов
 swift test
 
 # Сборка релизного RezkaGlass.app
 ./scripts/bundle_app.sh
 
-# Упаковка установщика RezkaGlass-1.1.0-arm64.dmg
+# Упаковка установщика RezkaGlass-1.2.0-arm64.dmg
 ./scripts/build_dmg.sh
 ```
 

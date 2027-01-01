@@ -144,7 +144,7 @@ struct PlayerOverlayView: View {
             if showStatsOverlay {
                 VStack {
                     HStack {
-                        statsOverlayCard
+                        PlayerStatsOverlayCard()
                         Spacer()
                     }
                     Spacer()
@@ -628,6 +628,7 @@ struct PlayerOverlayView: View {
                         EnhancementRackPopover()
                             .environmentObject(appState)
                             .environmentObject(player)
+                            .environmentObject(player.metrics)
                             .playerCinemaPopoverSurface()
                     }
 
@@ -1055,27 +1056,47 @@ struct PlayerOverlayView: View {
         )
     }
 
-    private var statsOverlayCard: some View {
+    private func formatTime(_ seconds: Double) -> String {
+        guard seconds.isFinite && seconds >= 0 else { return "00:00" }
+        let total = Int(seconds)
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%02d:%02d", m, s)
+    }
+}
+
+/// Изолированная карточка статистики `libmpv` — подписывается на `MPVMetricsState` только когда реально открыта.
+private struct PlayerStatsOverlayCard: View {
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var player: MPVEngine
+    @EnvironmentObject private var metrics: MPVMetricsState
+
+    var body: some View {
+        let tel = metrics.telemetry
         VStack(alignment: .leading, spacing: 4) {
             Text("ДИАГНОСТИКА MPV · APPLE SILICON")
                 .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                 .foregroundStyle(.cyan)
-            statRow("Вывод / HW", "\(player.telemetry.videoOutput) / \(player.telemetry.hwdecState)")
-            statRow("Разрешение", "\(player.telemetry.videoResolution) · \(appState.displayedQualityPillText)")
-            statRow("Битрейт / CDN", player.telemetry.videoBitrateMbps > 0.05
-                    ? String(format: "%.1f Мбит/с · %@", player.telemetry.videoBitrateMbps, player.telemetry.activeCDNHost)
-                    : player.telemetry.activeCDNHost)
-            statRow("Кадры/с", String(format: "%.1f → %.1f", player.telemetry.fps, player.telemetry.estimatedOutputFPS))
-            statRow("Пропущено", "\(player.telemetry.droppedFrames)")
-            statRow("Буфер", String(format: "%.1f с", player.telemetry.cacheDurationSeconds))
+            statRow("Вывод / HW", "\(tel.videoOutput) / \(tel.hwdecState)")
+            statRow("Разрешение", "\(tel.videoResolution) · \(appState.displayedQualityPillText)")
+            statRow("Битрейт / CDN", tel.videoBitrateMbps > 0.05
+                    ? String(format: "%.1f Мбит/с · %@", tel.videoBitrateMbps, tel.activeCDNHost)
+                    : tel.activeCDNHost)
+            statRow("Кадры/с", String(format: "%.1f → %.1f", tel.fps, tel.estimatedOutputFPS))
+            statRow("Пропущено", "\(tel.droppedFrames)")
+            statRow("Буфер", String(format: "%.1f с", tel.cacheDurationSeconds))
             statRow(
                 "Апскейл",
                 player.isUpscalerBypassedForHighRes && player.activePreset != .off
                     ? "Выкл (≥1440p)"
-                    : player.telemetry.activePreset.shortName
+                    : tel.activePreset.shortName
             )
-            statRow("Интерполяция", player.telemetry.interpolation.displayName)
-            statRow("GPU / Нагрев", "~\(player.telemetry.estimatedGPULoadPercent)% · \(player.telemetry.thermalState)")
+            statRow("Интерполяция", tel.interpolation.displayName)
+            statRow("GPU / Нагрев", "~\(tel.estimatedGPULoadPercent)% · \(tel.thermalState)")
         }
         .padding(12)
         .liquidGlass(cornerRadius: 12, material: .hudWindow, tintOpacity: 0.14, forceDarkCinema: true)
@@ -1090,18 +1111,6 @@ struct PlayerOverlayView: View {
                 .foregroundStyle(.white)
         }
         .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-    }
-
-    private func formatTime(_ seconds: Double) -> String {
-        guard seconds.isFinite && seconds >= 0 else { return "00:00" }
-        let total = Int(seconds)
-        let h = total / 3600
-        let m = (total % 3600) / 60
-        let s = total % 60
-        if h > 0 {
-            return String(format: "%d:%02d:%02d", h, m, s)
-        }
-        return String(format: "%02d:%02d", m, s)
     }
 }
 
@@ -1406,6 +1415,7 @@ private func formatPlayerClock(_ seconds: Double) -> String {
 private struct PlayerCenterPlayButton: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var player: MPVEngine
+    @EnvironmentObject private var timeline: MPVTimelineState
     let onInteraction: () -> Void
 
     var body: some View {
@@ -1428,7 +1438,7 @@ private struct PlayerCenterPlayButton: View {
                 }
                 Text(appState.isStartingPlayback && player.currentStreamURL == nil
                      ? "Загрузка видео…"
-                     : (player.currentTime > 5 ? "Продолжить просмотр" : "Смотреть"))
+                     : (timeline.currentTime > 5 ? "Продолжить просмотр" : "Смотреть"))
                     .font(.system(size: 16, weight: .bold))
             }
             .foregroundStyle(.white)
@@ -1444,6 +1454,7 @@ private struct PlayerCenterPlayButton: View {
 private struct PlayerSkipSegmentBanner: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var player: MPVEngine
+    @EnvironmentObject private var timeline: MPVTimelineState
     let detail: MediaDetail
     let showEpisodesDrawer: Bool
     let isDockVisible: Bool
@@ -1460,8 +1471,8 @@ private struct PlayerSkipSegmentBanner: View {
             ? appState.activeSkipSegments
             : (appState.activeStreamBundle?.skipSegments ?? [])
         return segments.first(where: {
-            player.currentTime >= $0.startSeconds
-                && player.currentTime < ($0.endSeconds - 4)
+            timeline.currentTime >= $0.startSeconds
+                && timeline.currentTime < ($0.endSeconds - 4)
                 && !dismissedSkipSegmentIDs.contains($0.id)
         })
     }
@@ -1503,8 +1514,8 @@ private struct PlayerSkipSegmentBanner: View {
                                 visibleSkipSegmentID = nil
                                 skipAutoHideTask?.cancel()
                                 let isEndingNearEnd = (activeSkip.kind == .credits
-                                    && player.duration > 0
-                                    && activeSkip.endSeconds >= player.duration - 15
+                                    && timeline.duration > 0
+                                    && activeSkip.endSeconds >= timeline.duration - 15
                                     && appState.nextEpisodeForActiveTab() != nil)
                                 if isEndingNearEnd {
                                     appState.selectNextEpisode()
@@ -1613,6 +1624,7 @@ private struct PlayerSkipSegmentBanner: View {
 private struct PlayerTimelineScrubberRow: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var player: MPVEngine
+    @EnvironmentObject private var timeline: MPVTimelineState
     let detail: MediaDetail
     let showEpisodesDrawer: Bool
     let onInteraction: () -> Void
@@ -1635,8 +1647,8 @@ private struct PlayerTimelineScrubberRow: View {
     }
 
     var body: some View {
-        let totalDuration = max(player.duration, 1)
-        let displayedTime = isScrubbing ? scrubTime : player.currentTime
+        let totalDuration = max(timeline.duration, 1)
+        let displayedTime = isScrubbing ? scrubTime : timeline.currentTime
         let progress = min(max(displayedTime / totalDuration, 0), 1)
 
         HStack(spacing: 14) {
@@ -1655,7 +1667,7 @@ private struct PlayerTimelineScrubberRow: View {
                         .fill(Color.white.opacity(0.22))
                         .frame(height: trackHeight)
 
-                    if player.duration > 0 {
+                    if timeline.duration > 0 {
                         ForEach(activeSkipSegmentsForTimeline) { seg in
                             let startF = CGFloat(min(max(seg.startSeconds / totalDuration, 0), 1))
                             let endF = CGFloat(min(max(seg.endSeconds / totalDuration, 0), 1))
@@ -1733,8 +1745,8 @@ private struct PlayerTimelineScrubberRow: View {
                 onInteraction()
                 showRemainingTime.toggle()
             } label: {
-                let remaining = max(0, player.duration - displayedTime)
-                Text(showRemainingTime && player.duration > 0 ? "-\(formatPlayerClock(remaining))" : formatPlayerClock(player.duration))
+                let remaining = max(0, timeline.duration - displayedTime)
+                Text(showRemainingTime && timeline.duration > 0 ? "-\(formatPlayerClock(remaining))" : formatPlayerClock(timeline.duration))
                     .font(.system(size: 13.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.76))
                     .frame(width: 64, height: 26, alignment: .leading)

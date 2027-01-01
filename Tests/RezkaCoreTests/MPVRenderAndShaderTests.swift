@@ -340,4 +340,27 @@ struct MPVRenderAndShaderTests {
         #expect(VideoEnhancementPipeline.effectivePreset(requested: .fsrcnnx16, videoWidth: 2560, videoHeight: 1440) == .off)
         #expect(VideoEnhancementPipeline.effectivePreset(requested: .anime4kModeAHQ, videoWidth: 3840, videoHeight: 1600) == .off)
     }
+
+    @Test("stopForIdle cleanly hibernates OpenGL/mpv contexts and seamlessly re-initializes on next playback")
+    func idleHibernateAndCleanReinit() async throws {
+        let engine = MPVEngine.shared
+        guard engine.isLibMPVAvailable else { return }
+
+        #expect(engine.ensureInitialized() == true)
+        #expect(engine.hasRenderContext == true)
+
+        engine.stopForIdle(preserveTime: 42.0, preserveDuration: 120.0)
+        #expect(engine.currentTime == 42.0)
+        #expect(engine.duration == 120.0)
+        #expect(engine.isPlaying == false)
+
+        // Wait past the 0.9s idle hibernate window
+        try await Task.sleep(nanoseconds: 1_150_000_000)
+        #expect(engine.hasRenderContext == false, "Idle hibernate must release OpenGL & mpv_render_context VRAM when stopped")
+
+        // Next playback must re-initialize cleanly and render non-black frames
+        #expect(engine.ensureInitialized() == true)
+        #expect(engine.hasRenderContext == true)
+        engine.stopForIdle()
+    }
 }

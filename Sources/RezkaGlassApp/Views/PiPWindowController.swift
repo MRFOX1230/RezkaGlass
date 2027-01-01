@@ -63,6 +63,7 @@ final class PiPWindowController: NSObject, NSWindowDelegate {
         .environmentObject(appState)
         .environmentObject(tabManager)
         .environmentObject(appState.player)
+        .environmentObject(appState.player.timeline)
 
         let hostingView = NSHostingView(rootView: rootView)
         hostingView.frame = NSRect(origin: .zero, size: initialRect.size)
@@ -103,6 +104,7 @@ private struct PiPPlayerView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var tabManager: TabManager
     @EnvironmentObject private var player: MPVEngine
+    @EnvironmentObject private var timeline: MPVTimelineState
 
     let onReturnToMainWindow: () -> Void
     let onCloseAndPause: () -> Void
@@ -272,8 +274,8 @@ private struct PiPPlayerView: View {
                 Spacer()
 
                 // Нижняя полоска таймлайна + громкость
-                let totalDuration = max(player.duration, 1)
-                let displayedTime = isScrubbing ? scrubValue : player.currentTime
+                let totalDuration = max(timeline.duration, 1)
+                let displayedTime = isScrubbing ? scrubValue : timeline.currentTime
                 let progress = min(max(displayedTime / totalDuration, 0), 1)
 
                 HStack(spacing: 8) {
@@ -309,7 +311,7 @@ private struct PiPPlayerView: View {
                     }
                     .frame(height: 18)
 
-                    Text(formatTime(player.duration))
+                    Text(formatTime(timeline.duration))
                         .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                         .foregroundStyle(.white.opacity(0.70))
 

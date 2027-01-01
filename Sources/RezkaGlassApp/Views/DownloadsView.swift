@@ -54,7 +54,7 @@ private struct DownloadsContentView: View, Equatable {
     var body: some View {
         let totalOccupiedBytes = downloadManager.offlineTitles.reduce(Int64(0)) { $0 + $1.totalBytes }
         let totalTitlesCount = downloadManager.offlineTitles.count
-        let totalEpisodesCount = downloadManager.offlineTitles.reduce(0) { $0 + $1.episodes.filter(\.fileExistsOnDisk).count }
+        let totalEpisodesCount = downloadManager.offlineTitles.reduce(0) { $0 + $1.episodes.count }
 
         VStack(spacing: 0) {
             HStack(spacing: 14) {
@@ -400,14 +400,20 @@ private struct OfflineTitleGridCardView: View, Equatable {
 
     var body: some View {
         let item = record.detailSnapshot.item
-        let validEpisodes = record.episodes.filter(\.fileExistsOnDisk)
-        let validCount = validEpisodes.count
+        let validEpisodes = record.episodes
+        let uniqueCount = max(1, record.uniqueEpisodeCount)
         let sizeText = DownloadsContentView.formatBytes(record.totalBytes)
         let qualityText = validEpisodes.first?.quality.rawValue ?? ""
         let dubNames = record.downloadedDubbingNames
-        let dubLabel: String = {
-            if dubNames.count > 1 { return "\(dubNames.count) озвучки" }
-            return dubNames.first ?? ""
+        let dubLabel: String = dubNames.joined(separator: ", ")
+        let seriesBadgeText: String = {
+            guard record.detailSnapshot.isSeriesPlayer else {
+                return dubNames.count > 1 ? "Фильм · \(dubNames.count) озв." : "Фильм"
+            }
+            if dubNames.count > 1 {
+                return "\(uniqueCount) сер. · \(dubNames.count) озв."
+            }
+            return "\(uniqueCount) сер."
         }()
 
         VStack(alignment: .leading, spacing: 9) {
@@ -465,9 +471,9 @@ private struct OfflineTitleGridCardView: View, Equatable {
 
                     Spacer()
 
-                    // Нижний ряд: статус (кол-во серий / фильм) + качество
+                    // Нижний ряд: статус (кол-во серий / озвучек / фильм) + качество
                     HStack(spacing: 5) {
-                        Text(record.detailSnapshot.isSeriesPlayer ? "\(validCount) сер." : "Фильм")
+                        Text(seriesBadgeText)
                             .font(.system(size: 10.5, weight: .bold, design: .rounded))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 7)

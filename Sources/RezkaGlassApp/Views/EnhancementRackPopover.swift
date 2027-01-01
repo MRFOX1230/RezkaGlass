@@ -5,6 +5,7 @@ import RezkaPlayer
 struct EnhancementRackPopover: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var player: MPVEngine
+    @EnvironmentObject private var metrics: MPVMetricsState
 
     var body: some View {
         ScrollView {
@@ -13,7 +14,7 @@ struct EnhancementRackPopover: View {
                     Label("Улучшение видео", systemImage: "wand.and.stars")
                         .font(.system(size: 14, weight: .bold))
                     Spacer()
-                    Text("GPU ~\(player.telemetry.estimatedGPULoadPercent)%")
+                    Text("GPU ~\(metrics.telemetry.estimatedGPULoadPercent)%")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundStyle(gpuLoadColor)
                         .padding(.horizontal, 7)
@@ -212,7 +213,7 @@ struct EnhancementRackPopover: View {
     }
 
     private var gpuLoadColor: Color {
-        let load = player.telemetry.estimatedGPULoadPercent
+        let load = metrics.telemetry.estimatedGPULoadPercent
         if load >= 65 { return .orange }
         if load >= 35 { return .cyan }
         return .green

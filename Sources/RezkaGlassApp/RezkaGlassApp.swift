@@ -58,6 +58,8 @@ struct RezkaGlassApp: App {
                 .environmentObject(appState)
                 .environmentObject(appState.tabManager)
                 .environmentObject(appState.player)
+                .environmentObject(appState.player.timeline)
+                .environmentObject(appState.player.metrics)
                 .environmentObject(appState.downloadManager)
                 .environmentObject(appState.nextEpisodeCountdown)
                 .environmentObject(appState.updater)

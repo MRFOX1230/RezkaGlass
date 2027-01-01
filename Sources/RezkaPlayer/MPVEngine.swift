@@ -67,26 +67,100 @@ private func mpvRenderUpdateTrampoline(_ ctx: UnsafeMutableRawPointer?) {
     }
 }
 
+private final class EventLoopStopGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stoppedHandles = Set<UInt>()
+
+    func markStopping(_ rawHandle: UInt) {
+        lock.lock()
+        stoppedHandles.insert(rawHandle)
+        lock.unlock()
+    }
+
+    func isStopping(_ rawHandle: UInt) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return stoppedHandles.contains(rawHandle)
+    }
+
+    func clear(_ rawHandle: UInt) {
+        lock.lock()
+        stoppedHandles.remove(rawHandle)
+        lock.unlock()
+    }
+}
+
+/// Изолированная модель высокочастотной шкалы времени (`currentTime` / `duration`):
+/// тики воспроизведения обновляют только полосу прогресса и таймкоды, НЕ вызывая `MPVEngine.objectWillChange`
+/// и не пересобирая весь 1400-строчный `PlayerOverlayView`, поповеры и оверлеи страницы тайтла.
+@MainActor
+public final class MPVTimelineState: ObservableObject {
+    @Published public internal(set) var currentTime: Double = 0
+    @Published public internal(set) var duration: Double = 0
+
+    public init() {}
+}
+
+/// Изолированная модель телеметрии и диагностических логов `libmpv`:
+/// секундные замеры FPS/битрейта/температуры обновляют только открытую карточку статистики и настройки,
+/// не дёргая основной HUD и дерево представлений окна.
+@MainActor
+public final class MPVMetricsState: ObservableObject {
+    @Published public internal(set) var telemetry: PlayerTelemetry = PlayerTelemetry()
+    @Published public internal(set) var diagnosticLogs: [String] = []
+
+    public init() {}
+}
+
 /// Единый переиспользуемый движок `libmpv` для Apple Silicon:
 /// - Рендер видео через официальный `mpv_render_context` (`vo=libmpv` + OpenGL 3.2 Core + `CAOpenGLLayer`)
 ///   с zero-copy аппаратным декодированием `hwdec=videotoolbox` через `IOSurface`.
 /// - 100% асинхронные мутации свойств и шейдеров (`mpv_set_property_async` / `mpv_command_async`) —
 ///   полное отсутствие блокировок `@MainActor` при переключении апскейлеров (`Simple 2x` / `Anime 4K`).
+/// - Автоматическая гибернация GPU/VRAM при простое (`stopForIdle`): освобождает сотни МБ `rgba16f` FBO и `IOSurface`,
+///   сохраняя 120 Гц плавность интерфейса во всех вкладках до, во время и после просмотра видео.
 @MainActor
 public final class MPVEngine: ObservableObject {
     public static let shared = MPVEngine()
+
+    public let timeline = MPVTimelineState()
+    public let metrics = MPVMetricsState()
 
     @Published public private(set) var isLibMPVAvailable: Bool = false
     @Published public private(set) var libMPVStatusMessage: String = ""
     @Published public private(set) var lastStreamError: String?
     @Published public private(set) var lastFailureEvent: StreamLoadFailureEvent?
-    @Published public private(set) var diagnosticLogs: [String] = []
+
+    public var diagnosticLogs: [String] {
+        get { metrics.diagnosticLogs }
+        set { metrics.diagnosticLogs = newValue }
+    }
 
     @Published public private(set) var isPlaying: Bool = false
     @Published public private(set) var isBuffering: Bool = false
     @Published public private(set) var isAwaitingNewVideoFrame: Bool = false
-    @Published public private(set) var currentTime: Double = 0
-    @Published public private(set) var duration: Double = 0
+
+    public var currentTime: Double {
+        get { timeline.currentTime }
+        set {
+            if abs(timeline.currentTime - newValue) >= 0.001 {
+                timeline.currentTime = newValue
+            }
+        }
+    }
+
+    public var duration: Double {
+        get { timeline.duration }
+        set {
+            if abs(timeline.duration - newValue) >= 0.001 {
+                timeline.duration = newValue
+            }
+        }
+    }
+
+    public var currentTimePublisher: Published<Double>.Publisher { timeline.$currentTime }
+    public var durationPublisher: Published<Double>.Publisher { timeline.$duration }
+
     @Published public private(set) var playbackSpeed: Double = 1.0
     @Published public private(set) var isHoldSpeedActive: Bool = false
     @Published public private(set) var volume: Double = 100
@@ -107,7 +181,16 @@ public final class MPVEngine: ObservableObject {
     }
     @Published public private(set) var videoSharpness: Double = 0.0
     @Published public private(set) var videoSaturation: Double = 0.0
-    @Published public private(set) var telemetry: PlayerTelemetry = PlayerTelemetry()
+
+    public var telemetry: PlayerTelemetry {
+        get { metrics.telemetry }
+        set {
+            if metrics.telemetry != newValue {
+                metrics.telemetry = newValue
+            }
+        }
+    }
+
     @Published public var governorToastMessage: String?
     @Published public private(set) var playbackFinishedEventCount: Int = 0
 
@@ -126,7 +209,10 @@ public final class MPVEngine: ObservableObject {
     weak var activeGLLayer: MPVOpenGLLayer?
 
     private let eventQueue = DispatchQueue(label: "com.rezkaglass.mpv.events", qos: .userInteractive)
+    private let eventLoopStopGate = EventLoopStopGate()
     private var isEventLoopRunning = false
+    private var idleReleaseTask: Task<Void, Never>?
+    private var shadersClearedForIdle = false
     private var telemetryTimer: Timer?
     private var config: PlayerConfig = PlayerConfig()
     private let pipeline = VideoEnhancementPipeline()
@@ -362,6 +448,8 @@ public final class MPVEngine: ObservableObject {
     }
 
     public func attachLayer(_ layer: MPVOpenGLLayer) {
+        idleReleaseTask?.cancel()
+        idleReleaseTask = nil
         ensureInitialized()
         let wantsAsyncDisplayLink = (activeInterpolation != .off && isPlaying)
         let flowMode = opticalFlowMode(for: activeInterpolation)
@@ -377,6 +465,13 @@ public final class MPVEngine: ObservableObject {
             layer.setDisplayLinkPlaying(isPlaying)
             syncLayerTiming()
             return
+        }
+
+        if let prevLayer = activeGLLayer, prevLayer !== layer {
+            prevLayer.isAsynchronous = false
+            prevLayer.setDisplayLinkPlaying(false)
+            prevLayer.setOpticalFlowMode(.off)
+            prevLayer.teardownFrameGenResources()
         }
 
         layer.sharedPixelFormat = sharedPixelFormat
@@ -402,11 +497,13 @@ public final class MPVEngine: ObservableObject {
     }
 
     public func detachLayer(_ layer: MPVOpenGLLayer) {
-        guard activeGLLayer === layer else { return }
         layer.isAsynchronous = false
         layer.setDisplayLinkPlaying(false)
         layer.setOpticalFlowMode(.off)
-        activeGLLayer = nil
+        layer.teardownFrameGenResources()
+        if activeGLLayer === layer {
+            activeGLLayer = nil
+        }
     }
 
     /// Быстрый (<3 мс) снимок текущего кадра видео через общий OpenGL-контекст (640×360),
@@ -544,6 +641,8 @@ public final class MPVEngine: ObservableObject {
 
     @discardableResult
     public func ensureInitialized() -> Bool {
+        idleReleaseTask?.cancel()
+        idleReleaseTask = nil
         if mpv != nil && renderContext != nil {
             return true
         }
@@ -784,6 +883,8 @@ public final class MPVEngine: ObservableObject {
         referer: String? = nil,
         cookieHeader: String? = nil
     ) {
+        idleReleaseTask?.cancel()
+        idleReleaseTask = nil
         self.currentStreamURL = url
         self.didReportEOFForCurrentStream = false
         self.isAwaitingNewVideoFrame = true
@@ -799,14 +900,17 @@ public final class MPVEngine: ObservableObject {
         if let ref = referer, !ref.isEmpty { hdrs["Referer"] = ref }
         if let cookie = cookieHeader, !cookie.isEmpty { hdrs["Cookie"] = cookie }
         self.currentStreamHeaders = hdrs
-        self.telemetry.activeCDNHost = url.host ?? "—"
-        self.telemetry.videoBitrateMbps = 0
-        self.telemetry.videoResolution = "—"
+        var nextTel = self.telemetry
+        nextTel.activeCDNHost = url.host ?? "—"
+        nextTel.videoBitrateMbps = 0
+        nextTel.videoResolution = "—"
+        self.telemetry = nextTel
         self.lastVideoWidth = 0
         self.lastVideoHeight = 0
         self.throttleState.resetVideoDimensions()
-        if self.isUpscalerBypassedForHighRes {
+        if self.isUpscalerBypassedForHighRes || self.shadersClearedForIdle {
             self.isUpscalerBypassedForHighRes = false
+            self.shadersClearedForIdle = false
             self.applyEffectiveEnhancementToMPV()
         }
         self.lastStreamError = nil
@@ -851,6 +955,7 @@ public final class MPVEngine: ObservableObject {
         // 1) avoids any audio blip when opening a page with `autoPlay == false`
         // 2) uses top-level `--start` property + 3-arg `loadfile <url> replace`, compatible with mpv 0.42+ (where arg #3 is integer `index`)
         self.isPlaying = autoPlay
+        self.syncLayerDisplayLinkState()
         setPropertyAsync("pause", flag: !autoPlay)
         setPropertyAsync("start", string: startTime > 0.5 ? String(format: "+%.2f", startTime) : "none")
 
@@ -908,7 +1013,13 @@ public final class MPVEngine: ObservableObject {
     }
 
     public func loadRawTarget(_ target: String, autoPlay: Bool = true) {
+        idleReleaseTask?.cancel()
+        idleReleaseTask = nil
         _ = ensureInitialized()
+        if shadersClearedForIdle {
+            shadersClearedForIdle = false
+            applyEffectiveEnhancementToMPV()
+        }
         runCommand(["loadfile", target, "replace"])
         setPropertyAsync("pause", flag: !autoPlay)
     }
@@ -920,8 +1031,8 @@ public final class MPVEngine: ObservableObject {
         NSWorkspace.shared.open(url)
     }
 
-    /// Полностью останавливает поток и демонтирует фоновую буферизацию/таймеры `libmpv` при простое
-    /// (уход со страницы тайтла или открытие страницы в режиме ожидания клика «Смотреть»),
+    /// Полностью останавливает поток и демонтирует фоновую буферизацию/таймеры/GPU-ресурсы `libmpv` при простое
+    /// (уход со страницы тайтла, переключение/закрытие вкладки или открытие страницы в режиме ожидания клика «Смотреть»),
     /// сохраняя целевой таймкод и длительность для полосы прогресса.
     public func stopForIdle(preserveTime: Double = 0, preserveDuration: Double = 0) {
         if isHoldSpeedActive {
@@ -942,22 +1053,31 @@ public final class MPVEngine: ObservableObject {
         if wasActive && mpv != nil {
             runCommand(["stop"])
             setPropertyAsync("pause", flag: true)
+            if !shadersClearedForIdle {
+                runCommand(["change-list", "glsl-shaders", "clr", ""])
+                shadersClearedForIdle = true
+            }
         }
+        // ВАЖНО: сначала обнуляем currentStreamURL и обновляем таймкод целевой вкладки,
+        // и только потом сбрасываем `isPlaying = false`, чтобы Combine-подписчик `$isPlaying`
+        // никогда не записал старый таймкод предыдущей вкладки в новую вкладку!
         if currentStreamURL != nil { currentStreamURL = nil }
         didReportEOFForCurrentStream = false
-        if isPlaying { isPlaying = false }
-        if isAwaitingNewVideoFrame { isAwaitingNewVideoFrame = false }
-        if isBuffering { isBuffering = false }
-        if lastStreamError != nil { lastStreamError = nil }
-        if lastFailureEvent != nil { lastFailureEvent = nil }
         let clampedTime = max(0, preserveTime)
         if abs(currentTime - clampedTime) >= 0.05 {
             currentTime = clampedTime
         }
         if preserveDuration > 0 && abs(duration - preserveDuration) >= 0.05 {
             duration = preserveDuration
+        } else if preserveDuration <= 0 && duration != 0 {
+            duration = 0
         }
         throttleState.resetTimePos(clampedTime)
+        if isPlaying { isPlaying = false }
+        if isAwaitingNewVideoFrame { isAwaitingNewVideoFrame = false }
+        if isBuffering { isBuffering = false }
+        if lastStreamError != nil { lastStreamError = nil }
+        if lastFailureEvent != nil { lastFailureEvent = nil }
         if wasActive || lastVideoWidth != 0 || lastVideoHeight != 0 {
             throttleState.resetVideoDimensions()
             lastVideoWidth = 0
@@ -968,12 +1088,85 @@ public final class MPVEngine: ObservableObject {
         }
         if isUpscalerBypassedForHighRes {
             isUpscalerBypassedForHighRes = false
-            applyEffectiveEnhancementToMPV()
         }
-        if wasActive {
-            activeGLLayer?.isAsynchronous = false
-            activeGLLayer?.setDisplayLinkPlaying(false)
-            activeGLLayer?.setBlankFrame(true)
+        if let layer = activeGLLayer {
+            layer.isAsynchronous = false
+            layer.setDisplayLinkPlaying(false)
+            layer.setOpticalFlowMode(.off)
+            layer.teardownFrameGenResources()
+            layer.setBlankFrame(true)
+        }
+        scheduleIdleEngineRelease()
+    }
+
+    private func scheduleIdleEngineRelease() {
+        guard mpv != nil || renderContext != nil || sharedGLContext != nil else { return }
+        idleReleaseTask?.cancel()
+        idleReleaseTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            guard !Task.isCancelled, let self else { return }
+            guard self.currentStreamURL == nil,
+                  self.pendingLoad == nil,
+                  !self.isPlaying,
+                  !self.suppressOffscreenFrameSkip else {
+                return
+            }
+            self.releaseEngineContextsSafely()
+        }
+    }
+
+    private func releaseEngineContextsSafely() {
+        idleReleaseTask?.cancel()
+        idleReleaseTask = nil
+        telemetryTimer?.invalidate()
+        telemetryTimer = nil
+
+        if let layer = activeGLLayer {
+            layer.isAsynchronous = false
+            layer.setDisplayLinkPlaying(false)
+            layer.setOpticalFlowMode(.off)
+            layer.teardownFrameGenResources()
+            layer.renderContext = nil
+            layer.sharedGLContext = nil
+            layer.sharedPixelFormat = nil
+            activeGLLayer = nil
+        }
+
+        if let rCtx = renderContext, let glCtx = sharedGLContext {
+            CGLLockContext(glCtx)
+            CGLSetCurrentContext(glCtx)
+            rezka_mpv_render_set_update_callback(rCtx, nil, nil)
+            rezka_mpv_render_free(rCtx)
+            glFlush()
+            CGLUnlockContext(glCtx)
+            renderContext = nil
+        } else {
+            renderContext = nil
+        }
+
+        if let glCtx = sharedGLContext {
+            CGLReleaseContext(glCtx)
+            sharedGLContext = nil
+        }
+        if let pix = sharedPixelFormat {
+            CGLReleasePixelFormat(pix)
+            sharedPixelFormat = nil
+        }
+
+        if let handle = mpv {
+            self.mpv = nil
+            self.isEventLoopRunning = false
+            self.shadersClearedForIdle = false
+            let rawHandle = UInt(bitPattern: handle)
+            let stopGate = self.eventLoopStopGate
+            stopGate.markStopping(rawHandle)
+            rezka_mpv_wakeup(handle)
+            eventQueue.async {
+                if let ptr = OpaquePointer(bitPattern: rawHandle) {
+                    rezka_mpv_terminate_destroy(ptr)
+                }
+                stopGate.clear(rawHandle)
+            }
         }
     }
 
@@ -1109,6 +1302,7 @@ public final class MPVEngine: ObservableObject {
         telemetry.estimatedGPULoadPercent = min(100, shaderDir.estimatedGPULoadPercent + interpDir.additionalGPULoadPercent)
 
         guard mpv != nil else { return }
+        shadersClearedForIdle = false
 
         setPropertyAsync("scale", string: shaderDir.scale)
         setPropertyAsync("cscale", string: shaderDir.cscale)
@@ -1240,10 +1434,13 @@ public final class MPVEngine: ObservableObject {
         isEventLoopRunning = true
 
         let rawHandle = UInt(bitPattern: handle)
+        let stopGate = self.eventLoopStopGate
         eventQueue.async { [weak self] in
             guard let mpvPtr = OpaquePointer(bitPattern: rawHandle) else { return }
             while let self {
+                if stopGate.isStopping(rawHandle) { break }
                 guard let eventPtr = rezka_mpv_wait_event(mpvPtr, 0.25) else { break }
+                if stopGate.isStopping(rawHandle) { break }
                 let event = eventPtr.pointee
                 if event.event_id == MPV_EVENT_NONE { continue }
                 if event.event_id == MPV_EVENT_SHUTDOWN { break }
@@ -1502,27 +1699,7 @@ public final class MPVEngine: ObservableObject {
             NSCursor.unhide()
             isCursorHiddenForHoldSpeed = false
         }
-        telemetryTimer?.invalidate()
         sleepTimerTask?.cancel()
-        if let rCtx = renderContext, let glCtx = sharedGLContext {
-            CGLLockContext(glCtx)
-            CGLSetCurrentContext(glCtx)
-            rezka_mpv_render_set_update_callback(rCtx, nil, nil)
-            rezka_mpv_render_free(rCtx)
-            CGLUnlockContext(glCtx)
-            renderContext = nil
-        }
-        if let mpv {
-            rezka_mpv_terminate_destroy(mpv)
-            self.mpv = nil
-        }
-        if let glCtx = sharedGLContext {
-            CGLReleaseContext(glCtx)
-            sharedGLContext = nil
-        }
-        if let pix = sharedPixelFormat {
-            CGLReleasePixelFormat(pix)
-            sharedPixelFormat = nil
-        }
+        releaseEngineContextsSafely()
     }
 }

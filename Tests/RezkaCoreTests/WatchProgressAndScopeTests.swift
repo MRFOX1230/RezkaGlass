@@ -143,4 +143,113 @@ struct WatchProgressAndScopeTests {
         let end = detail.nextEpisode(afterSeason: 2, episode: 1)
         #expect(end == nil)
     }
+
+    @Test("Офлайн-загрузки: скачивание одних и тех же серий в разных озвучках и авто-миграция в подпапки озвучек")
+    func multiDubbingOfflineLookupAndFolderMigration() throws {
+        let fm = FileManager.default
+        let rootDir = fm.temporaryDirectory.appendingPathComponent("rezkaglass_offline_test_\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: rootDir) }
+
+        let titleDir = rootDir.appendingPathComponent("Даже у студсовета есть косяки! [92943]", isDirectory: true)
+        try fm.createDirectory(at: titleDir, withIntermediateDirectories: true)
+
+        // Создаём плоский файл первой озвучки (старый формат) + постер + субтитры
+        let flatEp1 = titleDir.appendingPathComponent("S01E01 - ТО Дубляжная [1080p Ultra].mp4")
+        let flatSub1 = titleDir.appendingPathComponent("S01E01_sub0_Русский.vtt")
+        let posterFile = titleDir.appendingPathComponent("poster.jpg")
+        try Data("video-dub-618".utf8).write(to: flatEp1)
+        try Data("WEBVTT".utf8).write(to: flatSub1)
+        try Data("poster".utf8).write(to: posterFile)
+
+        let detail = MediaDetail(
+            item: MediaItem(
+                id: "92943",
+                title: "Даже у студсовета есть косяки!",
+                contentType: .anime,
+                pageURL: URL(string: "https://hdrezka.mn/animation/92943.html")!
+            ),
+            description: "Описание",
+            dubbings: [
+                DubbingTrack(id: "618", name: "ТО Дубляжная"),
+                DubbingTrack(id: "238", name: "AniLibria")
+            ],
+            activeDubbingId: "618",
+            isSeriesPlayer: true,
+            seasons: [
+                SeasonInfo(number: 1, episodes: [EpisodeInfo(season: 1, episode: 1), EpisodeInfo(season: 1, episode: 2)])
+            ]
+        )
+
+        let recDub1 = DownloadedEpisodeRecord(
+            titleId: "92943",
+            season: 1,
+            episode: 1,
+            dubbingId: "618",
+            dubbingName: "ТО Дубляжная",
+            quality: .q1080pUltra,
+            localFilePath: flatEp1.path,
+            subtitleLocalPaths: [DownloadedSubtitleRecord(language: "Русский", localFilePath: flatSub1.path)],
+            fileSizeBytes: 13
+        )
+        let titleRecord = OfflineTitleRecord(
+            id: "92943",
+            detailSnapshot: detail,
+            localPosterPath: posterFile.path,
+            episodes: [recDub1]
+        )
+        OfflineDownloadsStore.save([titleRecord], in: rootDir)
+
+        // 1. Загрузка должна автоматически перенести плоский файл и субтитры в `<Тайтл>/ТО Дубляжная/`
+        let loaded = OfflineDownloadsStore.load(in: rootDir)
+        #expect(loaded.count == 1)
+        let migratedRec = try #require(loaded.first)
+        let migratedEp1 = try #require(migratedRec.episodes.first)
+        let expectedDub1Dir = titleDir.appendingPathComponent("ТО Дубляжная", isDirectory: true)
+        #expect(URL(fileURLWithPath: migratedEp1.localFilePath).deletingLastPathComponent().standardizedFileURL == expectedDub1Dir.standardizedFileURL)
+        #expect(fm.fileExists(atPath: migratedEp1.localFilePath))
+        #expect(!fm.fileExists(atPath: flatEp1.path))
+        #expect(fm.fileExists(atPath: posterFile.path))
+        #expect(URL(fileURLWithPath: migratedEp1.subtitleLocalPaths[0].localFilePath).deletingLastPathComponent().standardizedFileURL == expectedDub1Dir.standardizedFileURL)
+
+        // 2. Поиск с конкретным dubbingId НЕ должен блокировать скачивание другой озвучки ("238")!
+        #expect(migratedRec.findDownloadedEpisode(season: 1, episode: 1, dubbingId: "618") != nil)
+        #expect(migratedRec.findDownloadedEpisode(season: 1, episode: 1, dubbingId: "238") == nil)
+        #expect(migratedRec.findDownloadedEpisode(season: 1, episode: 1, dubbingId: nil) != nil)
+
+        // 3. Добавляем ту же S01E01 во второй озвучке в `<Тайтл>/AniLibria/`
+        let dub2Folder = OfflineDownloadsStore.dubbingFolderName(
+            dubbingName: "AniLibria",
+            dubbingId: "238",
+            existingEpisodes: migratedRec.episodes,
+            allDubbings: detail.dubbings
+        )
+        #expect(dub2Folder == "AniLibria")
+        let dub2Dir = titleDir.appendingPathComponent(dub2Folder, isDirectory: true)
+        try fm.createDirectory(at: dub2Dir, withIntermediateDirectories: true)
+        let dub2File = dub2Dir.appendingPathComponent("S01E01 [1080p].mp4")
+        try Data("video-dub-238".utf8).write(to: dub2File)
+
+        let recDub2 = DownloadedEpisodeRecord(
+            titleId: "92943",
+            season: 1,
+            episode: 1,
+            dubbingId: "238",
+            dubbingName: "AniLibria",
+            quality: .q1080p,
+            localFilePath: dub2File.path,
+            fileSizeBytes: 13
+        )
+        var multiRecord = migratedRec
+        multiRecord.episodes.append(recDub2)
+
+        #expect(multiRecord.uniqueEpisodeCount == 1)
+        #expect(multiRecord.downloadedDubbingIds == Set(["618", "238"]))
+        #expect(multiRecord.findDownloadedEpisode(season: 1, episode: 1, dubbingId: "618")?.dubbingName == "ТО Дубляжная")
+        #expect(multiRecord.findDownloadedEpisode(season: 1, episode: 1, dubbingId: "238")?.dubbingName == "AniLibria")
+
+        let offlineDetail238 = multiRecord.toOfflineMediaDetail(preferredDubbingId: "238")
+        #expect(offlineDetail238.dubbings.count == 2)
+        #expect(offlineDetail238.activeDubbingId == "238")
+        #expect(offlineDetail238.seasons.first?.episodes.count == 1)
+    }
 }
