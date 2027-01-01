@@ -988,20 +988,7 @@ struct PlayerOverlayView: View {
     }
 
     private func episodeSubtitleName(season: Int, episode: Int) -> String? {
-        guard let row = detail.releasedEpisodes.first(where: { $0.season == season && $0.episode == episode }) else {
-            return nil
-        }
-        let genericRu = "серия \(episode)"
-        let genericEn = "episode \(episode)"
-        let ru = row.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !ru.isEmpty && ru.lowercased() != genericRu && ru.lowercased() != genericEn {
-            return ru
-        }
-        if let orig = row.originalTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !orig.isEmpty && orig.lowercased() != genericRu && orig.lowercased() != genericEn {
-            return orig
-        }
-        return nil
+        detail.episodeDisplayName(season: season, episode: episode)
     }
 
     private func dockPill(icon: String?, text: String, highlight: Bool = false, maxWidth: CGFloat? = nil) -> some View {

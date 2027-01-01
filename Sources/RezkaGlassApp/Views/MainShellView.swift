@@ -192,10 +192,24 @@ private struct FullscreenTopBarView: View {
                                         .lineLimit(1)
 
                                     if (!detail.seasons.isEmpty || detail.isSeriesPlayer), let tab = activeTab {
-                                        Text("Сезон \(tab.season) · Серия \(tab.episode)")
-                                            .font(.system(size: 12.5, weight: .semibold))
-                                            .foregroundStyle(.white.opacity(0.75))
-                                            .lineLimit(1)
+                                        HStack(spacing: 6) {
+                                            Text("Сезон \(tab.season) · Серия \(tab.episode)")
+                                                .font(.system(size: 12.5, weight: .semibold))
+                                                .foregroundStyle(.white.opacity(0.78))
+                                                .fixedSize(horizontal: true, vertical: false)
+
+                                            if let episodeName = detail.episodeDisplayName(season: tab.season, episode: tab.episode) {
+                                                Text("·")
+                                                    .font(.system(size: 12.5, weight: .semibold))
+                                                    .foregroundStyle(.white.opacity(0.45))
+
+                                                Text(episodeName)
+                                                    .font(.system(size: 12.5, weight: .medium))
+                                                    .foregroundStyle(.white.opacity(0.68))
+                                                    .lineLimit(1)
+                                                    .truncationMode(.tail)
+                                            }
+                                        }
                                     } else if let year = detail.item.year {
                                         Text(String(year))
                                             .font(.system(size: 12.5, weight: .medium))

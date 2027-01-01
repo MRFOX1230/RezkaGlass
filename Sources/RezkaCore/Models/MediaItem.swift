@@ -822,6 +822,34 @@ public struct MediaDetail: Codable, Hashable, Sendable {
         }
         return nil
     }
+
+    /// Возвращает осмысленное название серии, если оно задано в расписании или списке серий
+    /// (игнорируя шаблонные «Серия N» / «Episode N»).
+    public func episodeDisplayName(season: Int, episode: Int) -> String? {
+        let genericRu = "серия \(episode)"
+        let genericEn = "episode \(episode)"
+        func meaningful(_ raw: String?) -> String? {
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty else {
+                return nil
+            }
+            let lower = trimmed.lowercased()
+            if lower == genericRu || lower == genericEn {
+                return nil
+            }
+            return trimmed
+        }
+
+        if let row = releasedEpisodes.first(where: { $0.season == season && $0.episode == episode }) {
+            if let ru = meaningful(row.title) { return ru }
+            if let orig = meaningful(row.originalTitle) { return orig }
+        }
+        if let ep = seasons.first(where: { $0.number == season })?.episodes.first(where: { $0.episode == episode }),
+           let title = meaningful(ep.title) {
+            return title
+        }
+        return nil
+    }
 }
 
 public struct CatalogFilter: Hashable, Sendable {
