@@ -97,6 +97,26 @@ struct SettingsView: View {
                             .buttonStyle(.plain)
                         }
                     }
+                    Divider()
+                        .padding(.vertical, 4)
+
+                    HStack(alignment: .center, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Закрывать вкладки при выходе из приложения")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(palette.primaryText)
+                            Text("При следующем запуске открытые вкладки плеера не будут восстанавливаться (история просмотра и закладки сохранятся).")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(palette.secondaryText)
+                        }
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { appState.config.closeTabsOnQuit },
+                            set: { appState.setCloseTabsOnQuit($0) }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                    }
                 }
 
                 // 0.5 Папка загрузок (офлайн-режим)

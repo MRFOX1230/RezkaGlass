@@ -1,6 +1,27 @@
 import Foundation
 import RezkaCore
 
+/// Снимок уже скачанных серий одного тайтла для O(1)-проверок в сетке серий.
+/// Учитывает точную озвучку и прежний фолбэк «любая озвучка», но не делает `stat` по файлу на каждую карточку.
+public struct DownloadedEpisodeAvailability: Sendable {
+    public static let empty = DownloadedEpisodeAvailability(exactKeys: [], seasonEpisodeKeys: [])
+
+    private let exactKeys: Set<String>
+    private let seasonEpisodeKeys: Set<String>
+
+    fileprivate init(exactKeys: Set<String>, seasonEpisodeKeys: Set<String>) {
+        self.exactKeys = exactKeys
+        self.seasonEpisodeKeys = seasonEpisodeKeys
+    }
+
+    public func isDownloaded(season: Int, episode: Int, dubbingId: String? = nil) -> Bool {
+        if let dubbingId, exactKeys.contains("\(dubbingId)|s\(season)e\(episode)") {
+            return true
+        }
+        return seasonEpisodeKeys.contains("\(season)|\(episode)")
+    }
+}
+
 /// Безопасный последовательный менеджер скачивания одиночных серий/фильмов для офлайн-просмотра:
 /// - Строго 1 загрузка одновременно (без массового скачивания сезонов).
 /// - Переиспользует уже открытый `StreamBundle` без повторного запроса к `/ajax/get_cdn_series/`.
@@ -63,6 +84,21 @@ public final class DownloadManager: NSObject, ObservableObject {
     public func isEpisodeDownloaded(titleId: String, season: Int, episode: Int, dubbingId: String? = nil) -> Bool {
         guard let rec = offlineTitles.first(where: { $0.id == titleId }) else { return false }
         return rec.findDownloadedEpisode(season: season, episode: episode, dubbingId: dubbingId) != nil
+    }
+
+    /// Возвращает согласованный снимок скачанных серий тайтла (с проверкой наличия файлов один раз).
+    /// Удобно для сетки серий: десятки карточек проверяются за O(1) без повторных дисковых `stat`.
+    public func downloadedEpisodeSnapshot(for titleId: String) -> DownloadedEpisodeAvailability {
+        guard let rec = offlineTitles.first(where: { $0.id == titleId }) else { return .empty }
+        var exactKeys = Set<String>()
+        var seasonEpisodeKeys = Set<String>()
+        exactKeys.reserveCapacity(rec.episodes.count)
+        seasonEpisodeKeys.reserveCapacity(rec.episodes.count)
+        for ep in rec.episodes where ep.fileExistsOnDisk {
+            exactKeys.insert("\(ep.dubbingId)|s\(ep.season)e\(ep.episode)")
+            seasonEpisodeKeys.insert("\(ep.season)|\(ep.episode)")
+        }
+        return DownloadedEpisodeAvailability(exactKeys: exactKeys, seasonEpisodeKeys: seasonEpisodeKeys)
     }
 
     public func activeJob(for titleId: String, season: Int, episode: Int, dubbingId: String? = nil) -> DownloadJob? {

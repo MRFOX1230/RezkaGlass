@@ -362,6 +362,7 @@ public final class MPVEngine: ObservableObject {
                 layer.isAsynchronous = wantsAsyncDisplayLink
             }
             layer.setDisplayLinkPlaying(isPlaying)
+            syncLayerTiming()
             return
         }
 
@@ -374,6 +375,7 @@ public final class MPVEngine: ObservableObject {
             self?.recordDrawnFrame()
         }
         self.activeGLLayer = layer
+        syncLayerTiming()
 
         // Гарантированный запуск CVDisplayLink у CAOpenGLLayer при активном Optical Flow
         layer.setDisplayLinkPlaying(isPlaying)
@@ -1072,6 +1074,7 @@ public final class MPVEngine: ObservableObject {
         setPropertyAsync("sharpen", double: videoSharpness)
         setPropertyAsync("saturation", double: videoSaturation)
         syncLayerDisplayLinkState()
+        syncLayerTiming()
 
         log("Применён пресет видео: \(preset.shortName) (GLSL: \(shaderDir.glslShaders.count), scale: \(shaderDir.scale)), генерация кадров: \(interpolation.displayName)")
     }
@@ -1093,6 +1096,15 @@ public final class MPVEngine: ObservableObject {
     public func resetVideoPictureControls() {
         setVideoSharpness(0.0)
         setVideoSaturation(0.0)
+    }
+
+    /// Передаёт слою стабильную частоту исходника и дисплея для vsync-привязки ML-фазы и GPU-фолбэка.
+    private func syncLayerTiming() {
+        guard let layer = activeGLLayer else { return }
+        let hz = targetDisplayFPS > 0 ? targetDisplayFPS : detectDisplayRefreshRate()
+        let containerFPS = telemetry.fps
+        layer.setDisplayRefreshRate(hz)
+        layer.setSourceFrameRate(containerFPS > 1.0 ? containerFPS * max(0.1, playbackSpeed) : 0)
     }
 
     private func detectDisplayRefreshRate() -> Double {
@@ -1245,6 +1257,7 @@ public final class MPVEngine: ObservableObject {
                 Task { @MainActor in
                     if abs(self.playbackSpeed - val) >= 0.01 {
                         self.playbackSpeed = val
+                        self.syncLayerTiming()
                     }
                 }
             case .volume:
@@ -1368,6 +1381,7 @@ public final class MPVEngine: ObservableObject {
             if changed && next != telemetry {
                 telemetry = next
             }
+            syncLayerTiming()
 
             guard isPlaying else { return }
 

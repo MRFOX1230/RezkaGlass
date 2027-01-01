@@ -41,6 +41,7 @@ final class AppleNeuralFrameGen {
         var nextInputIdx: Int = 0
         var mlOutputs: [IOSurfaceSlot]
         var readyMLCount: Int = 0
+        var mlPhase: Float = 0.5
         var generation: UInt64 = 0
         var isPopulated: Bool = false
     }
@@ -51,6 +52,7 @@ final class AppleNeuralFrameGen {
         let nextInputIdx: Int
         let generation: UInt64
         let mode: OpticalFlowOutputMode
+        let phase: Float
     }
 
     static var isAvailableOnThisMac: Bool {
@@ -108,6 +110,51 @@ final class AppleNeuralFrameGen {
     private var lastRenderedBucket: Int = -1
     private var skippedMLForDisplayPair: Bool = false
     private var seekSettleUntil: CFTimeInterval = 0
+    private var lastPreparedFallbackGeneration: UInt64 = 0
+
+    // Метаданные пейсинга: частота исходника и частота дисплея (защищены `metaLock`).
+    // Нужны, чтобы частота кадров не «плавала» из-за квантования захвата по vsync.
+    private let metaLock = NSLock()
+    private var sourceFPSHint: Double = 0
+    private var displayRefreshRate: Double = 60.0
+
+    func setSourceFrameRate(_ fps: Double) {
+        metaLock.lock()
+        sourceFPSHint = (fps.isFinite && fps >= 1.0 && fps <= 240.0) ? fps : 0
+        metaLock.unlock()
+    }
+
+    func setDisplayRefreshRate(_ hz: Double) {
+        metaLock.lock()
+        displayRefreshRate = (hz.isFinite && hz >= 24.0 && hz <= 480.0) ? hz : 60.0
+        metaLock.unlock()
+    }
+
+    private func effectiveFrameInterval() -> Double {
+        metaLock.lock()
+        let fps = sourceFPSHint
+        metaLock.unlock()
+        if fps > 1.0 { return 1.0 / fps }
+        return max(0.008, estimatedFrameInterval)
+    }
+
+    private func currentDisplayRefreshRate() -> Double {
+        metaLock.lock()
+        let hz = displayRefreshRate
+        metaLock.unlock()
+        return hz
+    }
+
+    /// Фаза единственного ML-кадра, которая попадает ровно на средний такт vsync между
+    /// двумя исходными кадрами (24 к/с @ 120 Гц → 0.4, 30 к/с @ 120 Гц → 0.5, 24 к/с @ 60 Гц → 0.4).
+    /// Остальные такты синтезирует GPU-фолбэк для той же пары — без пропусков и лишней нагрузки на ANE.
+    private func preferredMLPhase() -> Float {
+        let ticks = effectiveFrameInterval() * currentDisplayRefreshRate()
+        guard ticks >= 1.5 else { return 0.5 }
+        let tickIndex = max(1, Int(floor(ticks * 0.5)))
+        let phase = Float(Double(tickIndex) / ticks)
+        return min(max(phase, 0.15), 0.85)
+    }
 
     deinit {
         stateLock.lock()
@@ -146,6 +193,7 @@ final class AppleNeuralFrameGen {
         pairGenerationCounter &+= 1
         queuedJob = nil
         needsRandomSubmission = true
+        lastPreparedFallbackGeneration = 0
         for idx in pairSlots.indices {
             pairSlots[idx].readyMLCount = 0
             pairSlots[idx].generation = 0
@@ -181,6 +229,7 @@ final class AppleNeuralFrameGen {
                 pairGenerationCounter &+= 1
                 queuedJob = nil
                 needsRandomSubmission = true
+                lastPreparedFallbackGeneration = 0
                 for idx in pairSlots.indices {
                     pairSlots[idx].readyMLCount = 0
                     pairSlots[idx].generation = 0
@@ -189,7 +238,12 @@ final class AppleNeuralFrameGen {
                 stateLock.unlock()
                 capturedCount = 0
             } else if dt > 0.012 && dt < 0.12 {
-                estimatedFrameInterval = estimatedFrameInterval * 0.78 + dt * 0.22
+                metaLock.lock()
+                let hasHint = sourceFPSHint > 1.0
+                metaLock.unlock()
+                if !hasHint {
+                    estimatedFrameInterval = estimatedFrameInterval * 0.78 + dt * 0.22
+                }
             }
         }
 
@@ -227,6 +281,8 @@ final class AppleNeuralFrameGen {
         guard capturedCount >= 2, isSessionActive, processor != nil else { return }
         guard inputSlots.count == Self.inputRingCount, pairSlots.count == 2 else { return }
 
+        let phase: Float = (mode == .displayRate) ? preferredMLPhase() : 0.5
+
         stateLock.lock()
         pairGenerationCounter &+= 1
         let gen = pairGenerationCounter
@@ -234,6 +290,7 @@ final class AppleNeuralFrameGen {
         pairSlots[targetSlotIdx].sourceInputIdx = prevInputIndex
         pairSlots[targetSlotIdx].nextInputIdx = writeInputIndex
         pairSlots[targetSlotIdx].readyMLCount = 0
+        pairSlots[targetSlotIdx].mlPhase = phase
         pairSlots[targetSlotIdx].generation = gen
         pairSlots[targetSlotIdx].isPopulated = true
 
@@ -242,7 +299,8 @@ final class AppleNeuralFrameGen {
             sourceInputIdx: prevInputIndex,
             nextInputIdx: writeInputIndex,
             generation: gen,
-            mode: mode
+            mode: mode,
+            phase: phase
         )
 
         if isProcessingML {
@@ -380,7 +438,8 @@ final class AppleNeuralFrameGen {
     }
 
     /// Рисует текущую фазу из **уже готового** `displayPair` (на 1 кадр позади декодера),
-    /// обеспечивая 100% показ нейросетевых кадров в полном `1920×1080` + CAS-резкость и точные пропорции 16:9.
+    /// используя только чистые кадры Apple Neural Engine (`VTFrameProcessor`) без примешивания
+    /// грубого GLSL optical-flow — это полностью исключает артефакты искажения контуров.
     @discardableResult
     func drawCurrentPhase(
         to targetFBO: GLint,
@@ -397,9 +456,10 @@ final class AppleNeuralFrameGen {
         let activeDisplay = pairSlots[displayPairIndex]
         stateLock.unlock()
 
+        let interval = effectiveFrameInterval()
         let hasReadyDisplayPair = activeDisplay.isPopulated && lastFrameTimestamp > 0
         let raw = hasReadyDisplayPair
-            ? Float((now - lastFrameTimestamp) / max(0.015, estimatedFrameInterval))
+            ? Float((now - lastFrameTimestamp) / max(0.008, interval))
             : 0.0
         let clamped = min(max(raw, 0.0), 1.0)
 
@@ -407,36 +467,44 @@ final class AppleNeuralFrameGen {
         if !hasReadyDisplayPair {
             bucket = 0
         } else if mode == .displayRate {
-            if clamped < 0.33 {
+            if clamped < 0.333 {
                 bucket = 0
-            } else if clamped < 0.67 {
+            } else if clamped < 0.667 {
                 bucket = 1
             } else {
                 bucket = 2
             }
         } else {
-            bucket = (clamped < 0.48) ? 0 : 1
+            bucket = clamped < 0.5 ? 0 : 1
         }
 
         if lastRenderedBucket >= 0 && bucket < lastRenderedBucket {
             bucket = lastRenderedBucket
         }
+        let isNewBucket = (bucket != lastRenderedBucket)
+        lastRenderedBucket = bucket
+
+        let sourceTex = inputSlots[activeDisplay.sourceInputIdx].tex
+        let nextTex = inputSlots[activeDisplay.nextInputIdx].tex
 
         let texToDraw: GLuint
         var isNeuralInterpolatedFrame = false
 
         if !hasReadyDisplayPair {
-            texToDraw = inputSlots[writeInputIndex].tex
+            // До готовности первой пары держим предыдущий исходный кадр (A), а не свежий B:
+            // тогда переход к паре (A,B) начнётся с того же A без обратного скачка B→A.
+            let holdIdx = capturedCount >= 2 ? prevInputIndex : writeInputIndex
+            texToDraw = inputSlots[holdIdx].tex
         } else if mode == .displayRate {
             switch bucket {
             case 0:
-                texToDraw = inputSlots[activeDisplay.sourceInputIdx].tex
+                texToDraw = sourceTex
             case 1:
                 if activeDisplay.readyMLCount >= 1 && !skippedMLForDisplayPair {
                     texToDraw = activeDisplay.mlOutputs[0].tex
                     isNeuralInterpolatedFrame = true
                 } else {
-                    texToDraw = inputSlots[activeDisplay.sourceInputIdx].tex
+                    texToDraw = sourceTex
                 }
             default:
                 if activeDisplay.readyMLCount >= 2 && !skippedMLForDisplayPair {
@@ -447,27 +515,24 @@ final class AppleNeuralFrameGen {
                     isNeuralInterpolatedFrame = true
                 } else if clamped >= 0.85 {
                     skippedMLForDisplayPair = true
-                    texToDraw = inputSlots[activeDisplay.nextInputIdx].tex
+                    texToDraw = nextTex
                 } else {
-                    texToDraw = inputSlots[activeDisplay.sourceInputIdx].tex
+                    texToDraw = sourceTex
                 }
             }
         } else {
             if bucket == 0 {
-                texToDraw = inputSlots[activeDisplay.sourceInputIdx].tex
+                texToDraw = sourceTex
             } else if activeDisplay.readyMLCount >= 1 && !skippedMLForDisplayPair {
                 texToDraw = activeDisplay.mlOutputs[0].tex
                 isNeuralInterpolatedFrame = true
             } else if clamped >= 0.85 {
                 skippedMLForDisplayPair = true
-                texToDraw = inputSlots[activeDisplay.nextInputIdx].tex
+                texToDraw = nextTex
             } else {
-                texToDraw = inputSlots[activeDisplay.sourceInputIdx].tex
+                texToDraw = sourceTex
             }
         }
-
-        let isNewBucket = (bucket != lastRenderedBucket)
-        lastRenderedBucket = bucket
 
         // Точный letterbox/pillarbox viewport для сохранения пропорций 16:9 на экранах 16:10 и любых окнах
         let srcAspect = Double(procWidth) / max(1.0, Double(procHeight))
@@ -512,6 +577,32 @@ final class AppleNeuralFrameGen {
         glUseProgram(0)
 
         return (true, isNewBucket)
+    }
+
+    /// Копирует пару `(A, B)` из ring-буфера нейросети в GPU-генератор один раз на пару.
+    private func prepareFallbackPairIfNeeded(
+        _ fallback: OpticalFlowFrameGen,
+        activeDisplay: PairSlot,
+        sourceTex: GLuint,
+        nextTex: GLuint,
+        width: Int32,
+        height: Int32
+    ) -> Bool {
+        if lastPreparedFallbackGeneration == activeDisplay.generation {
+            return true
+        }
+        guard fallback.preparePair(
+            prevTexture: sourceTex,
+            nextTexture: nextTex,
+            sourceWidth: procWidth,
+            sourceHeight: procHeight,
+            targetWidth: width,
+            targetHeight: height
+        ) else {
+            return false
+        }
+        lastPreparedFallbackGeneration = activeDisplay.generation
+        return true
     }
 
     /// Синхронный хелпер для юнит-теста: ждёт завершения фонового прогрева `VTFrameProcessor`.

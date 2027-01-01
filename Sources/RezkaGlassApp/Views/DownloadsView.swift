@@ -10,6 +10,26 @@ struct DownloadsView: View {
     @EnvironmentObject private var downloadManager: DownloadManager
     var isActive: Bool = true
 
+    var body: some View {
+        DownloadsContentView(isActive: isActive, palette: palette, appState: appState, downloadManager: downloadManager)
+            .equatable()
+    }
+}
+
+/// Скрытый раздел «Загрузки» не сканирует файлы и не пересчитывает прогресс на каждом тике загрузки.
+private struct DownloadsContentView: View, Equatable {
+    let isActive: Bool
+    let palette: ThemePalette
+    let appState: AppState
+    let downloadManager: DownloadManager
+
+    static func == (lhs: DownloadsContentView, rhs: DownloadsContentView) -> Bool {
+        if !lhs.isActive && !rhs.isActive {
+            return lhs.palette.isDark == rhs.palette.isDark
+        }
+        return false
+    }
+
     private let gridColumnCount: Int = 6
 
     private struct DownloadRowChunk: Identifiable {
@@ -214,7 +234,7 @@ struct DownloadsView: View {
         let posterURL = existingOffline?.posterDisplayURL ?? currentJob?.posterURL
 
         return HStack(spacing: 14) {
-            CachedPosterView(url: posterURL, title: titleText, cornerRadius: 8)
+            CachedPosterView(url: posterURL, title: titleText, cornerRadius: 8, maxPixelSize: 180)
                 .frame(width: 54, height: 80)
 
             VStack(alignment: .leading, spacing: 6) {
@@ -382,7 +402,7 @@ private struct OfflineTitleGridCardView: View, Equatable {
         let item = record.detailSnapshot.item
         let validEpisodes = record.episodes.filter(\.fileExistsOnDisk)
         let validCount = validEpisodes.count
-        let sizeText = DownloadsView.formatBytes(record.totalBytes)
+        let sizeText = DownloadsContentView.formatBytes(record.totalBytes)
         let qualityText = validEpisodes.first?.quality.rawValue ?? ""
         let dubNames = record.downloadedDubbingNames
         let dubLabel: String = {

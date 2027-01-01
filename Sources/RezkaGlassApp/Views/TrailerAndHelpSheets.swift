@@ -209,7 +209,7 @@ struct QuickPreviewSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .top, spacing: 18) {
-                CachedPosterView(url: item.posterURL, title: item.title, cornerRadius: 12)
+                CachedPosterView(url: item.posterURL, title: item.title, cornerRadius: 12, maxPixelSize: 360)
                     .frame(width: 120, height: 180)
                     .overlay(
                         RoundedRectangle(cornerRadius: 12)

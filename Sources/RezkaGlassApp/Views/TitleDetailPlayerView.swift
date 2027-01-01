@@ -17,7 +17,7 @@ struct TitleDetailPlayerView: View {
     @EnvironmentObject private var downloadManager: DownloadManager
 
     @LocalState private var showStatsOverlay = false
-    @LocalState private var isHUDVisible = true
+    @LocalState private var hud = PlayerHUDController()
     @LocalState private var showAllScheduleRows = false
     @LocalState private var scheduleSeasonFilter: Int?
     @LocalState private var showAllFranchiseParts = false
@@ -27,8 +27,6 @@ struct TitleDetailPlayerView: View {
     @LocalState private var showCreateBookmarkFolderAlert = false
     @LocalState private var newBookmarkFolderName = ""
     @LocalState private var revealedSpoilers: Set<String> = []
-    @LocalState private var hideHUDTask: Task<Void, Never>?
-    @LocalState private var lastPointerActivityAt: CFAbsoluteTime = 0
     @LocalState private var measuredColumnWidth: CGFloat = 960
     @LocalState private var isTitleEntered: Bool = false
 
@@ -110,31 +108,15 @@ struct TitleDetailPlayerView: View {
                         // 8. Отзывы зрителей — скрыты в офлайн-режиме
                         if !appState.isActiveTabOffline {
                             let contentColW = max(320, min(1240, viewportW) - 72)
-                            let eagerReviewCount = min(25, detail.reviews.count)
                             VStack(spacing: 12) {
                                 reviewsHeaderRow(detail)
                                     .frame(width: contentColW, alignment: .leading)
 
-                                // Первые 25 комментариев (обычно вся 1-я страница) рендерятся сразу с фиксированной шириной —
-                                // 0 пересчётов высоты documentView и 0 создания вью во время 120 Гц прокрутки!
-                                VStack(spacing: 10) {
-                                    ForEach(Array(detail.reviews.prefix(eagerReviewCount))) { rev in
-                                        ReviewRowView(
-                                            review: rev,
-                                            contentWidth: contentColW,
-                                            palette: palette,
-                                            onToggleLike: {
-                                                appState.toggleLikeOnReview(rev)
-                                            }
-                                        )
-                                        .equatable()
-                                    }
-                                }
-                                .frame(width: contentColW, alignment: .leading)
-
-                                if detail.reviews.count > eagerReviewCount {
+                                // Ленивый рендер отзывов: при переключении вкладок вверху страницы
+                                // не создаются десятки невидимых карточек отзывов на Main Thread.
+                                if !detail.reviews.isEmpty {
                                     LazyVStack(spacing: 10) {
-                                        ForEach(Array(detail.reviews.dropFirst(eagerReviewCount))) { rev in
+                                        ForEach(detail.reviews) { rev in
                                             ReviewRowView(
                                                 review: rev,
                                                 contentWidth: contentColW,
@@ -149,7 +131,7 @@ struct TitleDetailPlayerView: View {
                                     .frame(width: contentColW, alignment: .leading)
                                 }
 
-                                if appState.hasMoreComments || detail.commentsTotalCount > detail.reviews.count {
+                                if appState.hasMoreComments {
                                     reviewsLoadMoreRow
                                         .padding(.top, 4)
                                         .padding(.bottom, 34)
@@ -322,7 +304,7 @@ struct TitleDetailPlayerView: View {
             HStack(alignment: .top, spacing: 32) {
                 // Левая колонка: Постер 2:3 + «Смотреть трейлер» + «Смотреть» / «В закладки»
                 VStack(spacing: 11) {
-                    CachedPosterView(url: detail.item.posterURL, title: detail.item.title, cornerRadius: 14)
+                    CachedPosterView(url: detail.item.posterURL, title: detail.item.title, cornerRadius: 14, maxPixelSize: 720)
                         .aspectRatio(2.0 / 3.0, contentMode: .fill)
                         .frame(width: 224, height: 336)
                         .clipped()
@@ -1112,6 +1094,9 @@ struct TitleDetailPlayerView: View {
                         },
                         onNextEpisodeKey: {
                             appState.selectNextEpisode()
+                        },
+                        onConfirmKey: {
+                            appState.confirmVisiblePlayerPrompt()
                         }
                     )
                 } else {
@@ -1129,7 +1114,7 @@ struct TitleDetailPlayerView: View {
 
                 PlayerOverlayView(
                     detail: detail,
-                    isHUDVisible: isHUDVisible,
+                    hud: hud,
                     showStatsOverlay: $showStatsOverlay,
                     isPiPMode: Binding(
                         get: { appState.isPiPMode },
@@ -1145,7 +1130,13 @@ struct TitleDetailPlayerView: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(palette.border, lineWidth: 1)
         )
-        .onAppear { registerPointerActivity() }
+        .onAppear {
+            hud.appState = appState
+            registerPointerActivity()
+        }
+        .onDisappear {
+            hud.cancel()
+        }
     }
 
     private func streamDiagnosticCard(_ diagnosis: StreamFailureDiagnosis) -> some View {
@@ -1221,8 +1212,9 @@ struct TitleDetailPlayerView: View {
             if let activeSeason {
                 let activeDubId = tabManager.activeTab?.selectedDubbingId ?? detail.activeDubbingId ?? detail.dubbings.first?.id ?? "111"
                 let remainingForTitle = downloadManager.remainingEpisodesCount(for: detail.item.id)
+                let downloadedAvailability = downloadManager.downloadedEpisodeSnapshot(for: detail.item.id)
                 let downloadedInSeasonCount = activeSeason.episodes.filter {
-                    downloadManager.isEpisodeDownloaded(titleId: detail.item.id, season: $0.season, episode: $0.episode, dubbingId: activeDubId)
+                    downloadedAvailability.isDownloaded(season: $0.season, episode: $0.episode, dubbingId: activeDubId)
                 }.count
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 12) {
@@ -1244,14 +1236,6 @@ struct TitleDetailPlayerView: View {
 
                         if !appState.isActiveTabOffline {
                             let seasonEpisodes = activeSeason.episodes
-                            let downloadedInSeasonCount = seasonEpisodes.filter { ep in
-                                downloadManager.isEpisodeDownloaded(
-                                    titleId: detail.item.id,
-                                    season: ep.season,
-                                    episode: ep.episode,
-                                    dubbingId: activeDubId
-                                )
-                            }.count
                             let isEntireSeasonDownloaded = !seasonEpisodes.isEmpty && downloadedInSeasonCount == seasonEpisodes.count
                             let remainingToDownloadInSeason = max(0, seasonEpisodes.count - downloadedInSeasonCount)
 
@@ -1308,19 +1292,18 @@ struct TitleDetailPlayerView: View {
                         }
                     }
 
-                    // Детерминированная сетка серий вместо LazyVGrid внутри List:
-                    // вся карточка серии кликабельна на 100% площади (включая отступы и углы!), и 0 фризов пересчёта высот NSTableView.
+                    // Детерминированная сетка серий (LazyVStack для длинных сезонов, чтобы переключение вкладок было мгновенным)
                     let epCols = max(3, min(7, Int((max(360, measuredColumnWidth - 44) + 10) / 168)))
                     let epRows = stride(from: 0, to: activeSeason.episodes.count, by: epCols).map { start in
                         Array(activeSeason.episodes[start..<min(start + epCols, activeSeason.episodes.count)])
                     }
-                    VStack(spacing: 10) {
+                    LazyVStack(spacing: 10) {
                         ForEach(Array(epRows.enumerated()), id: \.offset) { _, rowEps in
                             HStack(spacing: 10) {
                                 ForEach(rowEps) { ep in
                                     let isCurrent = ep.season == activeSeasonNum && ep.episode == activeEpisodeNum
                                     let isWatched = appState.isEpisodeWatched(titleId: detail.item.id, season: ep.season, episode: ep.episode)
-                                    let isDownloaded = downloadManager.isEpisodeDownloaded(titleId: detail.item.id, season: ep.season, episode: ep.episode, dubbingId: activeDubId)
+                                    let isDownloaded = downloadedAvailability.isDownloaded(season: ep.season, episode: ep.episode, dubbingId: activeDubId)
                                     let epJob = downloadManager.activeJob(for: detail.item.id, season: ep.season, episode: ep.episode, dubbingId: activeDubId)
 
                                     EpisodeGridCardButton(
@@ -1897,20 +1880,8 @@ struct TitleDetailPlayerView: View {
     }
 
     private func registerPointerActivity() {
-        let now = CFAbsoluteTimeGetCurrent()
-        if !isHUDVisible {
-            isHUDVisible = true
-        }
-        guard now - lastPointerActivityAt >= 0.35 || hideHUDTask == nil else { return }
-        lastPointerActivityAt = now
-        hideHUDTask?.cancel()
-        hideHUDTask = Task {
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
-            guard !Task.isCancelled else { return }
-            if appState.player.isPlaying {
-                isHUDVisible = false
-            }
-        }
+        hud.appState = appState
+        hud.registerPointerActivity()
     }
 }
 

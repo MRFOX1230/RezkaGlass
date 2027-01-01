@@ -7,6 +7,25 @@ struct CollectionsView: View {
     @EnvironmentObject private var appState: AppState
     let isActive: Bool
 
+    var body: some View {
+        CollectionsContentView(isActive: isActive, palette: palette, appState: appState)
+            .equatable()
+    }
+}
+
+/// Содержимое раздела «Подборки» не пересобирает списки и чипы, пока скрыто под другим экраном.
+private struct CollectionsContentView: View, Equatable {
+    let isActive: Bool
+    let palette: ThemePalette
+    let appState: AppState
+
+    static func == (lhs: CollectionsContentView, rhs: CollectionsContentView) -> Bool {
+        if !lhs.isActive && !rhs.isActive {
+            return lhs.palette.isDark == rhs.palette.isDark
+        }
+        return false
+    }
+
     @LocalState private var filterText: String = ""
     @LocalState private var containerWidth: CGFloat = 1280
 

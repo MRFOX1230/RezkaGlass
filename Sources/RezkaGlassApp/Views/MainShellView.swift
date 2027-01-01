@@ -131,6 +131,9 @@ private struct WindowFullscreenBridge: NSViewRepresentable {
                 if window.styleMask.contains(.fullScreen) {
                     window.toggleFullScreen(nil)
                 }
+                if appState.config.closeTabsOnQuit {
+                    appState.tabManager.clearAllTabsSynchronously()
+                }
                 window.orderOut(nil)
             }
         }
@@ -149,54 +152,22 @@ private struct WindowFullscreenBridge: NSViewRepresentable {
     }
 }
 
-/// Полноэкранный контейнер видеоплеера на 100% экрана без сайдбара и вкладок.
-private struct FullscreenPlayerContainerView: View {
+/// Верхняя плашка полноэкранного плеера (постер + название + выход из Fullscreen).
+/// Вынесена в отдельное представление с `@ObservedObject var hud`, чтобы синхронно с нижним доком
+/// появляться и скрываться, не перерисовывая `MPVMetalHostView`.
+private struct FullscreenTopBarView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var tabManager: TabManager
+    @EnvironmentObject private var player: MPVEngine
+    @ObservedObject var hud: PlayerHUDController
 
-    @LocalState private var showStatsOverlay = false
-    @LocalState private var isHUDVisible = true
-    @LocalState private var isHoldSpeedHidden = false
-    @LocalState private var lastObservedPlaying: Bool? = nil
-    @LocalState private var hideHUDTask: Task<Void, Never>?
-    @LocalState private var lastPointerActivityAt: CFAbsoluteTime = 0
+    private var isVisible: Bool {
+        !player.isHoldSpeedActive && (hud.isHUDVisible || !player.isPlaying)
+    }
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
-
-            MPVMetalHostView(
-                engine: appState.player,
-                holdThresholdMs: appState.config.player.holdThresholdMilliseconds,
-                holdSpeedMultiplier: appState.config.player.holdToSpeedMultiplier,
-                seekStepSeconds: appState.config.player.seekStepSeconds,
-                onSingleClick: {
-                    registerPointerActivity()
-                    appState.player.togglePlayPause()
-                },
-                onDoubleClick: {
-                    appState.exitPlayerFullscreen()
-                },
-                onPointerActivity: {
-                    registerPointerActivity()
-                },
-                onEscapeKey: {
-                    appState.exitPlayerFullscreen()
-                },
-                onToggleFullscreenKey: {
-                    appState.togglePlayerFullscreen()
-                },
-                onPreviousEpisodeKey: {
-                    appState.selectPreviousEpisode()
-                },
-                onNextEpisodeKey: {
-                    appState.selectNextEpisode()
-                }
-            )
-            .ignoresSafeArea()
-
-            // Верхняя плавающая шапка тайтла (постер + название + сезон/серия) и кнопка возврата из полного экрана
-            if isHUDVisible && !isHoldSpeedHidden {
+            if isVisible {
                 VStack {
                     HStack(alignment: .top) {
                         if let detail = appState.activeDetail {
@@ -205,7 +176,8 @@ private struct FullscreenPlayerContainerView: View {
                                 CachedPosterView(
                                     url: detail.item.posterURL ?? activeTab?.posterURL,
                                     title: "",
-                                    cornerRadius: 6
+                                    cornerRadius: 6,
+                                    maxPixelSize: 180
                                 )
                                 .frame(width: 30, height: 44)
                                 .overlay(
@@ -259,11 +231,65 @@ private struct FullscreenPlayerContainerView: View {
                 }
                 .transition(.opacity)
             }
+        }
+        .animation(.easeOut(duration: 0.22), value: hud.isHUDVisible)
+        .animation(.easeOut(duration: 0.16), value: player.isHoldSpeedActive)
+    }
+}
+
+/// Полноэкранный контейнер видеоплеера на 100% экрана без сайдбара и вкладок.
+private struct FullscreenPlayerContainerView: View {
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var tabManager: TabManager
+
+    @LocalState private var showStatsOverlay = false
+    @LocalState private var hud = PlayerHUDController()
+    @LocalState private var lastObservedPlaying: Bool? = nil
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            MPVMetalHostView(
+                engine: appState.player,
+                holdThresholdMs: appState.config.player.holdThresholdMilliseconds,
+                holdSpeedMultiplier: appState.config.player.holdToSpeedMultiplier,
+                seekStepSeconds: appState.config.player.seekStepSeconds,
+                onSingleClick: {
+                    registerPointerActivity()
+                    appState.player.togglePlayPause()
+                },
+                onDoubleClick: {
+                    appState.exitPlayerFullscreen()
+                },
+                onPointerActivity: {
+                    registerPointerActivity()
+                },
+                onEscapeKey: {
+                    appState.exitPlayerFullscreen()
+                },
+                onToggleFullscreenKey: {
+                    appState.togglePlayerFullscreen()
+                },
+                onPreviousEpisodeKey: {
+                    appState.selectPreviousEpisode()
+                },
+                onNextEpisodeKey: {
+                    appState.selectNextEpisode()
+                },
+                onConfirmKey: {
+                    appState.confirmVisiblePlayerPrompt()
+                }
+            )
+            .ignoresSafeArea()
+
+            // Верхняя плавающая шапка тайтла (постер + название + сезон/серия) и кнопка возврата из полного экрана
+            FullscreenTopBarView(hud: hud)
 
             if let detail = appState.activeDetail {
                 PlayerOverlayView(
                     detail: detail,
-                    isHUDVisible: isHUDVisible,
+                    hud: hud,
                     showStatsOverlay: $showStatsOverlay,
                     isPiPMode: Binding(
                         get: { appState.isPiPMode },
@@ -273,50 +299,25 @@ private struct FullscreenPlayerContainerView: View {
                 )
             }
         }
-        .onAppear { registerPointerActivity() }
+        .onAppear {
+            hud.appState = appState
+            hud.isHUDVisible = true
+            registerPointerActivity()
+        }
         .onDisappear {
-            hideHUDTask?.cancel()
-            NSCursor.setHiddenUntilMouseMoves(false)
+            hud.cancel()
         }
         .onReceive(appState.player.$isPlaying) { playing in
             guard lastObservedPlaying != playing else { return }
             lastObservedPlaying = playing
-            if playing {
-                registerPointerActivity()
-            } else {
-                hideHUDTask?.cancel()
-                isHUDVisible = true
-                NSCursor.setHiddenUntilMouseMoves(false)
-            }
-        }
-        .onReceive(appState.player.$isHoldSpeedActive) { holding in
-            guard isHoldSpeedHidden != holding else { return }
-            withAnimation(.easeOut(duration: 0.16)) {
-                isHoldSpeedHidden = holding
-            }
+            hud.appState = appState
+            hud.handlePlayingChange(playing, respectPopovers: true)
         }
     }
 
     private func registerPointerActivity() {
-        let now = CFAbsoluteTimeGetCurrent()
-        if !isHUDVisible {
-            isHUDVisible = true
-        }
-        NSCursor.setHiddenUntilMouseMoves(false)
-        guard now - lastPointerActivityAt >= 0.35 || hideHUDTask == nil else { return }
-        lastPointerActivityAt = now
-        hideHUDTask?.cancel()
-        hideHUDTask = Task {
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
-            guard !Task.isCancelled else { return }
-            let hasOpenPopover = NSApp.windows.contains {
-                $0.isVisible && String(describing: type(of: $0)).contains("Popover")
-            }
-            if appState.player.isPlaying && !hasOpenPopover {
-                isHUDVisible = false
-                NSCursor.setHiddenUntilMouseMoves(true)
-            }
-        }
+        hud.appState = appState
+        hud.registerPointerActivity(respectPopovers: true)
     }
 }
 
@@ -414,7 +415,7 @@ struct MainShellView: View {
                             }
 
                             if visitedSections.contains(.updates) {
-                                LatestUpdatesView()
+                                LatestUpdatesView(isActive: activeSection == .updates)
                                     .background(canvasBG)
                                     .opacity(activeSection == .updates ? 1 : 0)
                                     .allowsHitTesting(activeSection == .updates)

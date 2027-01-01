@@ -31,12 +31,17 @@ public final class TabManager: ObservableObject {
     public init(
         storageURL: URL? = TabManager.defaultStorageURL,
         maxOpenTabs: Int = 10,
-        maxClosedStackSize: Int = 25
+        maxClosedStackSize: Int = 25,
+        restoreSavedTabs: Bool = true
     ) {
         self.storageURL = storageURL
         self.maxOpenTabs = max(1, maxOpenTabs)
         self.maxClosedStackSize = maxClosedStackSize
-        load()
+        if restoreSavedTabs {
+            load()
+        } else {
+            clearAllTabsSynchronously()
+        }
     }
 
     public nonisolated static var defaultStorageURL: URL {
@@ -302,6 +307,26 @@ public final class TabManager: ObservableObject {
         guard let storageURL else { return }
         let snapshot = PersistedState(tabs: tabs, activeTabID: activeTabID)
         Self.ioQueue.async {
+            do {
+                try FileManager.default.createDirectory(
+                    at: storageURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                let data = try JSONEncoder().encode(snapshot)
+                try data.write(to: storageURL, options: .atomic)
+            } catch {
+                // Non-fatal persistence error
+            }
+        }
+    }
+
+    public func clearAllTabsSynchronously() {
+        tabs = []
+        activeTabID = nil
+        closedTabStack = []
+        guard let storageURL else { return }
+        let snapshot = PersistedState(tabs: [], activeTabID: nil)
+        Self.ioQueue.sync {
             do {
                 try FileManager.default.createDirectory(
                     at: storageURL.deletingLastPathComponent(),

@@ -18,6 +18,8 @@ public final class MPVOpenGLLayer: CAOpenGLLayer {
     private var _isPlayingForDisplayLink: Bool = false
     private var _isBlankFrame: Bool = false
     private var _opticalFlowMode: OpticalFlowOutputMode = .off
+    private var _sourceFrameRate: Double = 0
+    private var _displayRefreshRate: Double = 60
     private let fallbackGLSLGen = OpticalFlowFrameGen()
     private var neuralGenBox: AnyObject?
     var onFrameDrawn: (() -> Void)?
@@ -29,8 +31,35 @@ public final class MPVOpenGLLayer: CAOpenGLLayer {
             return existing
         }
         let created = AppleNeuralFrameGen()
+        stateLock.lock()
+        let sourceFPS = _sourceFrameRate
+        let displayFPS = _displayRefreshRate
+        stateLock.unlock()
+        created.setDisplayRefreshRate(displayFPS)
+        created.setSourceFrameRate(sourceFPS)
         neuralGenBox = created
         return created
+    }
+
+    /// Стабильная частота исходника (`estimated-vf-fps × скорость`), обновляется из `MPVEngine`.
+    func setSourceFrameRate(_ fps: Double) {
+        stateLock.lock()
+        _sourceFrameRate = fps
+        stateLock.unlock()
+        fallbackGLSLGen.setSourceFrameRate(fps)
+        if #available(macOS 15.4, *), let neural = neuralGenBox as? AppleNeuralFrameGen {
+            neural.setSourceFrameRate(fps)
+        }
+    }
+
+    /// Частота обновления дисплея для привязки ML-фазы к тактам vsync.
+    func setDisplayRefreshRate(_ hz: Double) {
+        stateLock.lock()
+        _displayRefreshRate = hz
+        stateLock.unlock()
+        if #available(macOS 15.4, *), let neural = neuralGenBox as? AppleNeuralFrameGen {
+            neural.setDisplayRefreshRate(hz)
+        }
     }
 
     func setDisplayLinkPlaying(_ playing: Bool) {
@@ -178,7 +207,13 @@ public final class MPVOpenGLLayer: CAOpenGLLayer {
                         rezka_mpv_render_report_swap(rCtx)
                         neural.submitNeuralInterpolation(mode: flowMode)
                     }
-                    let result = neural.drawCurrentPhase(to: fbo, width: width, height: height, mode: flowMode, now: now)
+                    let result = neural.drawCurrentPhase(
+                        to: fbo,
+                        width: width,
+                        height: height,
+                        mode: flowMode,
+                        now: now
+                    )
                     if result.drawn {
                         glBindFramebuffer(GLenum(GL_FRAMEBUFFER), GLuint(fbo))
                         glFlush()
@@ -239,6 +274,7 @@ public struct MPVMetalHostView: NSViewRepresentable {
     public let onToggleFullscreenKey: () -> Void
     public let onPreviousEpisodeKey: () -> Void
     public let onNextEpisodeKey: () -> Void
+    public let onConfirmKey: () -> Bool
 
     @MainActor
     public init(
@@ -253,7 +289,8 @@ public struct MPVMetalHostView: NSViewRepresentable {
         onEscapeKey: @escaping () -> Void = {},
         onToggleFullscreenKey: @escaping () -> Void = {},
         onPreviousEpisodeKey: @escaping () -> Void = {},
-        onNextEpisodeKey: @escaping () -> Void = {}
+        onNextEpisodeKey: @escaping () -> Void = {},
+        onConfirmKey: @escaping () -> Bool = { false }
     ) {
         self.engine = engine
         self.holdThresholdMs = holdThresholdMs
@@ -267,6 +304,7 @@ public struct MPVMetalHostView: NSViewRepresentable {
         self.onToggleFullscreenKey = onToggleFullscreenKey
         self.onPreviousEpisodeKey = onPreviousEpisodeKey
         self.onNextEpisodeKey = onNextEpisodeKey
+        self.onConfirmKey = onConfirmKey
     }
 
     public func makeNSView(context: Context) -> MPVMetalNSView {
@@ -282,6 +320,7 @@ public struct MPVMetalHostView: NSViewRepresentable {
         view.onToggleFullscreenKey = onToggleFullscreenKey
         view.onPreviousEpisodeKey = onPreviousEpisodeKey
         view.onNextEpisodeKey = onNextEpisodeKey
+        view.onConfirmKey = onConfirmKey
         return view
     }
 
@@ -297,6 +336,7 @@ public struct MPVMetalHostView: NSViewRepresentable {
         nsView.onToggleFullscreenKey = onToggleFullscreenKey
         nsView.onPreviousEpisodeKey = onPreviousEpisodeKey
         nsView.onNextEpisodeKey = onNextEpisodeKey
+        nsView.onConfirmKey = onConfirmKey
         nsView.reattachIfVisible()
     }
 }
@@ -314,6 +354,7 @@ public final class MPVMetalNSView: NSView {
     var onToggleFullscreenKey: (() -> Void)?
     var onPreviousEpisodeKey: (() -> Void)?
     var onNextEpisodeKey: (() -> Void)?
+    var onConfirmKey: (() -> Bool)?
 
     private let glLayer = MPVOpenGLLayer()
     private var trackingArea: NSTrackingArea?
@@ -330,6 +371,7 @@ public final class MPVMetalNSView: NSView {
     private var isLeftMouseDown = false
     private var didStartWindowDrag = false
     private var lastMouseScreenLocation: NSPoint?
+    private var lastPointerDispatchTime: CFTimeInterval = 0
     private var isMouseHold2xActive = false
     private var suppressNextMouseUpSingleClick = false
 
@@ -399,6 +441,11 @@ public final class MPVMetalNSView: NSView {
             }
         }
         lastMouseScreenLocation = loc
+        // Не дёргаем SwiftUI-состояние HUD на каждом событии трекинга мыши/тачпада (до 120+ Гц):
+        // 30 Гц достаточно для показа HUD и сброса таймера автоскрытия, но не создаёт лишнюю нагрузку.
+        let now = CACurrentMediaTime()
+        if now - lastPointerDispatchTime < 0.033 { return }
+        lastPointerDispatchTime = now
         onPointerActivity?()
     }
 
@@ -743,6 +790,14 @@ public final class MPVMetalNSView: NSView {
                     self.onToggleFullscreenKey?()
                 }
                 return nil
+            }
+
+            // Return (36) / keypad Enter (76) — активировать видимую кнопку пропуска или «Смотреть сейчас»
+            if noCmdCtrlOpt && (event.keyCode == 36 || event.keyCode == 76) && !event.isARepeat {
+                if self.onConfirmKey?() == true {
+                    self.onPointerActivity?()
+                    return nil
+                }
             }
 
             // '[' (33) / ']' (30) — предыдущая / следующая серия

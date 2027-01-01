@@ -11,6 +11,39 @@ struct CatalogGridView: View {
     let isHomeMode: Bool
     var isActive: Bool = true
 
+    var body: some View {
+        CatalogGridContentView(
+            title: title,
+            items: items,
+            showFilters: showFilters,
+            isHomeMode: isHomeMode,
+            isActive: isActive,
+            palette: palette,
+            appState: appState
+        )
+        .equatable()
+    }
+}
+
+/// Тяжёлая лента каталога вынесена в `Equatable`-представление:
+/// пока раздел «Главная» скрыт под другим разделом, любые обновления `AppState` не пересобирают ряды,
+/// маски реакций и ленивые страницы. При активном разделе обновления проходят без задержек.
+private struct CatalogGridContentView: View, Equatable {
+    let title: String
+    let items: [MediaItem]
+    let showFilters: Bool
+    let isHomeMode: Bool
+    let isActive: Bool
+    let palette: ThemePalette
+    let appState: AppState
+
+    static func == (lhs: CatalogGridContentView, rhs: CatalogGridContentView) -> Bool {
+        if !lhs.isActive && !rhs.isActive {
+            return lhs.palette.isDark == rhs.palette.isDark
+        }
+        return false
+    }
+
     @LocalState private var isSearchFocused: Bool = false
     private let gridColumnCount: Int = 6
     @LocalState private var cardPosterHeight: CGFloat = 240
@@ -29,7 +62,10 @@ struct CatalogGridView: View {
                 Spacer()
 
                 if showFilters {
-                    Picker("Сортировка", selection: $appState.filter.sort) {
+                    Picker("Сортировка", selection: Binding(
+                        get: { appState.filter.sort },
+                        set: { appState.filter.sort = $0 }
+                    )) {
                         ForEach(CatalogSort.allCases) { sort in
                             Text(sort.displayName).tag(sort)
                         }
@@ -54,7 +90,10 @@ struct CatalogGridView: View {
                     .pickerStyle(.menu)
                     .frame(width: 145)
 
-                    Picker("Год", selection: $appState.filter.year) {
+                    Picker("Год", selection: Binding(
+                        get: { appState.filter.year },
+                        set: { appState.filter.year = $0 }
+                    )) {
                         Text("Любой год").tag(Optional<Int>.none)
                         ForEach(years.compactMap { $0 }, id: \.self) { y in
                             Text(String(y)).tag(Optional(y))
@@ -192,22 +231,20 @@ struct CatalogGridView: View {
                                 .padding(.bottom, 16)
                         }
 
-                        let reactionsVersion = appState.titleReactionsVersion
-                        let ratingsCount = appState.ratingsByTitleId.count
                         let foldersCount = appState.bookmarkFolders.count
                         let eagerCount = min(8, rowChunks.count)
 
                         // Первые 8 рядов (до 48 карточек первой страницы) монтируются сразу в VStack без пересоздания при скролле
                         VStack(spacing: 16) {
-                            ForEach(Array(rowChunks.prefix(eagerCount).enumerated()), id: \.element.id) { _, chunk in
+                            ForEach(rowChunks.prefix(eagerCount)) { chunk in
                                 CatalogCardChunkRowView(
                                     isActive: isActive,
                                     chunkID: chunk.id,
                                     items: chunk.items,
                                     gridColumnCount: gridColumnCount,
                                     posterHeight: computedPosterH,
-                                    ratingsCount: ratingsCount,
-                                    reactionsVersion: reactionsVersion,
+                                    rowRatings: chunk.items.map { appState.ratingsByTitleId[$0.id] ?? $0.embeddedRatings },
+                                    rowReactionsMask: Self.reactionsMask(for: chunk.items, appState: appState),
                                     bookmarkFoldersCount: foldersCount,
                                     palette: palette,
                                     appState: appState
@@ -227,15 +264,29 @@ struct CatalogGridView: View {
                                         items: chunk.items,
                                         gridColumnCount: gridColumnCount,
                                         posterHeight: computedPosterH,
-                                        ratingsCount: ratingsCount,
-                                        reactionsVersion: reactionsVersion,
+                                        rowRatings: chunk.items.map { appState.ratingsByTitleId[$0.id] ?? $0.embeddedRatings },
+                                        rowReactionsMask: Self.reactionsMask(for: chunk.items, appState: appState),
                                         bookmarkFoldersCount: foldersCount,
                                         palette: palette,
                                         appState: appState
                                     )
                                     .equatable()
                                     .onAppear {
-                                        if rowIndex >= max(0, rowChunks.count - 2) && appState.hasMoreCatalogPages && !appState.isLoadingMoreCatalog {
+                                        // Плавный скролл: пока текущий ряд на экране, заранее декодируем постеры
+                                        // следующих двух рядов (12 карточек) в память, чтобы они появлялись без вспышек.
+                                        if rowIndex % 2 == 0 {
+                                            let prefetchStart = rowIndex + 1
+                                            let prefetchEnd = min(rowChunks.count, prefetchStart + 2)
+                                            if prefetchStart < prefetchEnd {
+                                                let urls = rowChunks[prefetchStart..<prefetchEnd]
+                                                    .flatMap(\.items)
+                                                    .compactMap(\.posterURL)
+                                                if !urls.isEmpty {
+                                                    PosterImageCache.shared.prefetch(urls: urls, maxPixelSize: 720)
+                                                }
+                                            }
+                                        }
+                                        if rowIndex >= max(0, rowChunks.count - 3) && appState.hasMoreCatalogPages && !appState.isLoadingMoreCatalog {
                                             Task { await appState.loadMoreCatalogItems() }
                                         }
                                     }
@@ -244,27 +295,9 @@ struct CatalogGridView: View {
                             .padding(.top, 16)
                         }
 
-                        // Автоподгрузка следующей страницы при достижении низа ScrollView (внутри LazyVStack,
-                        // чтобы onAppear срабатывал строго при реальной прокрутке до конца списка, без нажатия «Загрузить ещё»)
-                        if appState.isLoadingMoreCatalog || appState.hasMoreCatalogPages {
-                            LazyVStack(spacing: 0) {
-                                HStack(spacing: 10) {
-                                    Spacer()
-                                    ProgressView().controlSize(.small)
-                                    Text("Загрузка следующих тайтлов…")
-                                        .font(.system(size: 13.5, weight: .medium))
-                                        .foregroundStyle(palette.secondaryText)
-                                    Spacer()
-                                }
-                                .frame(height: 52)
-                                .padding(.top, 14)
-                                .id("catalog-autoload-\(items.count)")
-                                .onAppear {
-                                    if appState.hasMoreCatalogPages && !appState.isLoadingMoreCatalog {
-                                        Task { await appState.loadMoreCatalogItems() }
-                                    }
-                                }
-                            }
+                        // Изолированный футер автоподгрузки: анимация ProgressView включается строго во время сетевой загрузки
+                        if appState.hasMoreCatalogPages || appState.isLoadingMoreCatalog {
+                            CatalogAutoloadFooterView(itemCount: items.count, palette: palette)
                         }
                     }
                 }
@@ -295,6 +328,17 @@ struct CatalogGridView: View {
         if abs(computedHeight - cardPosterHeight) >= 1 {
             cardPosterHeight = computedHeight
         }
+    }
+
+    private static func reactionsMask(for items: [MediaItem], appState: AppState) -> Int {
+        var mask = 0
+        for (idx, item) in items.enumerated() where idx < 16 {
+            let base = idx * 3
+            if appState.isTitleLiked(item) { mask |= (1 << base) }
+            if appState.isTitleDisliked(item) { mask |= (1 << (base + 1)) }
+            if appState.isTitleBookmarked(item) { mask |= (1 << (base + 2)) }
+        }
+        return mask
     }
 
     private func chunkItems(_ source: [MediaItem], columns: Int) -> [CatalogRowChunk] {
@@ -636,7 +680,7 @@ struct CatalogGridView: View {
                             appState.resumeProgress(record, autoPlay: false, enterFullscreen: false)
                         } label: {
                             HStack(spacing: 14) {
-                                CachedPosterView(url: record.posterURL, title: record.title, cornerRadius: 9)
+                                CachedPosterView(url: record.posterURL, title: record.title, cornerRadius: 9, maxPixelSize: 180)
                                     .frame(width: 64, height: 96)
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text(record.title)
@@ -924,14 +968,43 @@ private struct CatalogHorizontalShelfView: View, Equatable {
     }
 }
 
+private struct CatalogAutoloadFooterView: View {
+    @EnvironmentObject private var appState: AppState
+    let itemCount: Int
+    let palette: ThemePalette
+
+    var body: some View {
+        LazyVStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Spacer()
+                if appState.isLoadingMoreCatalog {
+                    ProgressView().controlSize(.small)
+                    Text("Загрузка следующих тайтлов…")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(palette.secondaryText)
+                }
+                Spacer()
+            }
+            .frame(height: 52)
+            .padding(.top, 14)
+            .id("catalog-autoload-\(itemCount)")
+            .onAppear {
+                if appState.hasMoreCatalogPages && !appState.isLoadingMoreCatalog {
+                    Task { await appState.loadMoreCatalogItems() }
+                }
+            }
+        }
+    }
+}
+
 private struct CatalogCardChunkRowView: View, Equatable {
     let isActive: Bool
     let chunkID: String
     let items: [MediaItem]
     let gridColumnCount: Int
     let posterHeight: CGFloat
-    let ratingsCount: Int
-    let reactionsVersion: Int
+    let rowRatings: [RatingPair?]
+    let rowReactionsMask: Int
     let bookmarkFoldersCount: Int
     let palette: ThemePalette
     let appState: AppState
@@ -944,9 +1017,9 @@ private struct CatalogCardChunkRowView: View, Equatable {
             && lhs.chunkID == rhs.chunkID
             && lhs.gridColumnCount == rhs.gridColumnCount
             && lhs.posterHeight == rhs.posterHeight
-            && lhs.items.count == rhs.items.count
-            && lhs.ratingsCount == rhs.ratingsCount
-            && lhs.reactionsVersion == rhs.reactionsVersion
+            && lhs.items == rhs.items
+            && lhs.rowRatings == rhs.rowRatings
+            && lhs.rowReactionsMask == rhs.rowReactionsMask
             && lhs.bookmarkFoldersCount == rhs.bookmarkFoldersCount
             && lhs.palette.isDark == rhs.palette.isDark
     }
@@ -954,10 +1027,11 @@ private struct CatalogCardChunkRowView: View, Equatable {
     var body: some View {
         let cardTotalHeight = posterHeight + 63
         HStack(alignment: .top, spacing: 16) {
-            ForEach(items) { item in
+            ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                let rating = idx < rowRatings.count ? rowRatings[idx] : item.embeddedRatings
                 MediaCardView(
                     item: item,
-                    ratings: appState.ratingsByTitleId[item.id] ?? item.embeddedRatings,
+                    ratings: rating,
                     onOpen: { appState.openInTab(item, activate: true) },
                     onOpenNewTab: { appState.openInTab(item, activate: false) },
                     palette: palette,
@@ -984,6 +1058,7 @@ private struct CatalogCardChunkRowView: View, Equatable {
                 }
             }
         }
+        .frame(height: cardTotalHeight)
     }
 }
 

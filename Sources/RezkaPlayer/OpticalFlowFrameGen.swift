@@ -46,11 +46,31 @@ final class OpticalFlowFrameGen {
     private var flowMedianProgram: GLuint = 0
     private var flowGuidedProgram: GLuint = 0
     private var synthProgram: GLuint = 0
+    private var copyRectProgram: GLuint = 0
 
     // Тайминги декодированных кадров для расчёта фазы `alpha ∈ [0, 1]`
     private var lastFrameTimestamp: CFTimeInterval = 0
     private var estimatedFrameInterval: CFTimeInterval = 1.0 / 24.0
     private var lastRenderedPhaseBucket: Int = -1
+
+    // Стабильная частота исходника от libmpv (`estimated-vf-fps * speed`), чтобы фаза не «плавала»
+    // из-за квантования моментов захвата по vsync. Доступ защищён `metaLock`.
+    private let metaLock = NSLock()
+    private var sourceFPSHint: Double = 0
+
+    func setSourceFrameRate(_ fps: Double) {
+        metaLock.lock()
+        sourceFPSHint = (fps.isFinite && fps >= 1.0 && fps <= 240.0) ? fps : 0
+        metaLock.unlock()
+    }
+
+    private func effectiveFrameInterval() -> Double {
+        metaLock.lock()
+        let fps = sourceFPSHint
+        metaLock.unlock()
+        if fps > 1.0 { return 1.0 / fps }
+        return max(0.008, estimatedFrameInterval)
+    }
 
     func resetHistory() {
         hasValidPair = false
@@ -59,13 +79,65 @@ final class OpticalFlowFrameGen {
         lastRenderedPhaseBucket = -1
     }
 
+    /// Подготавливает пару кадров для GPU-синтеза извне (из ring-буфера Neural-конвейера).
+    /// Это позволяет нейросети и GPU-фолбэку рисовать **одну и ту же пару** `(A, B)`:
+    /// если ML-кадр не успел к такту vsync, GPU-шейдер синтезирует кадр ровно для той же фазы
+    /// без временного рассинхрона и без «дырок» в каденции.
+    func preparePair(
+        prevTexture: GLuint,
+        nextTexture: GLuint,
+        sourceWidth: Int32,
+        sourceHeight: Int32,
+        targetWidth: Int32,
+        targetHeight: Int32
+    ) -> Bool {
+        guard ensureResources(width: sourceWidth, height: sourceHeight),
+              copyRectProgram != 0,
+              prevTexture != 0,
+              nextTexture != 0,
+              sourceWidth > 0,
+              sourceHeight > 0 else {
+            return false
+        }
+
+        glDisable(GLenum(GL_BLEND))
+        glDisable(GLenum(GL_DEPTH_TEST))
+        glDisable(GLenum(GL_SCISSOR_TEST))
+        glUseProgram(copyRectProgram)
+        glUniform1i(glGetUniformLocation(copyRectProgram, "uSrc"), 0)
+        glUniform2f(glGetUniformLocation(copyRectProgram, "uTexSize"), Float(sourceWidth), Float(sourceHeight))
+        glBindVertexArray(vao)
+
+        let textures = [prevTexture, nextTexture]
+        for (index, tex) in textures.enumerated() {
+            glBindFramebuffer(GLenum(GL_FRAMEBUFFER), fbos[index])
+            glViewport(0, 0, sourceWidth, sourceHeight)
+            glActiveTexture(GLenum(GL_TEXTURE0))
+            glBindTexture(GLenum(GL_TEXTURE_RECTANGLE), tex)
+            glDrawArrays(GLenum(GL_TRIANGLES), 0, 3)
+        }
+
+        glBindTexture(GLenum(GL_TEXTURE_RECTANGLE), 0)
+        glBindVertexArray(0)
+        glUseProgram(0)
+        glBindFramebuffer(GLenum(GL_FRAMEBUFFER), 0)
+
+        currIndex = 1
+        hasValidPair = true
+        flowComputedForCurrentPair = false
+        return true
+    }
+
     /// Подготавливает FBO для записи свежего декодированного кадра от `mpv_render_context_render`.
     func beginCaptureNewMPVFrame(width: Int32, height: Int32, now: CFTimeInterval) -> GLint? {
         guard ensureResources(width: width, height: height) else { return nil }
 
         if lastFrameTimestamp > 0 {
             let dt = now - lastFrameTimestamp
-            if dt > 0.012 && dt < 0.12 {
+            metaLock.lock()
+            let hasHint = sourceFPSHint > 1.0
+            metaLock.unlock()
+            if !hasHint && dt > 0.012 && dt < 0.12 {
                 estimatedFrameInterval = estimatedFrameInterval * 0.78 + dt * 0.22
             }
             hasValidPair = true
@@ -86,7 +158,8 @@ final class OpticalFlowFrameGen {
         guard hasValidPair, lastFrameTimestamp > 0 else {
             return (1.0, true)
         }
-        let raw = Float((now - lastFrameTimestamp) / max(0.015, estimatedFrameInterval))
+        let interval = effectiveFrameInterval()
+        let raw = Float((now - lastFrameTimestamp) / max(0.008, interval))
         let clamped = min(max(raw, 0.0), 1.0)
 
         switch mode {
@@ -116,7 +189,18 @@ final class OpticalFlowFrameGen {
         }
 
         glBindFramebuffer(GLenum(GL_FRAMEBUFFER), GLuint(targetFBO))
-        glViewport(0, 0, width, height)
+        // Точный aspect-fit viewport: на 16:10 и в произвольных окнах сохраняем 16:9 без растяжения
+        let srcAspect = Double(frameWidth) / max(1.0, Double(frameHeight))
+        let dstAspect = Double(width) / max(1.0, Double(height))
+        if abs(dstAspect - srcAspect) < 0.002 {
+            glViewport(0, 0, width, height)
+        } else if dstAspect < srcAspect {
+            let fitH = max(1, Int32((Double(width) / srcAspect).rounded()))
+            glViewport(0, (height - fitH) / 2, width, fitH)
+        } else {
+            let fitW = max(1, Int32((Double(height) * srcAspect).rounded()))
+            glViewport((width - fitW) / 2, 0, fitW, height)
+        }
         glDisable(GLenum(GL_BLEND))
         glDisable(GLenum(GL_DEPTH_TEST))
 
@@ -213,7 +297,8 @@ final class OpticalFlowFrameGen {
             flowMedianProgram = compileProgram(vertex: Self.fullscreenVS, fragment: Self.flowMedianFS)
             flowGuidedProgram = compileProgram(vertex: Self.fullscreenVS, fragment: Self.flowGuidedFS)
             synthProgram = compileProgram(vertex: Self.fullscreenVS, fragment: Self.synthFS)
-            guard flowEstProgram != 0, flowMedianProgram != 0, flowGuidedProgram != 0, synthProgram != 0 else {
+            copyRectProgram = compileProgram(vertex: Self.fullscreenVS, fragment: Self.copyRectFS)
+            guard flowEstProgram != 0, flowMedianProgram != 0, flowGuidedProgram != 0, synthProgram != 0, copyRectProgram != 0 else {
                 return false
             }
             isInitialized = true
@@ -326,6 +411,20 @@ final class OpticalFlowFrameGen {
         vec2 pos = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);
         vUV = pos * 0.5 + 0.5;
         gl_Position = vec4(pos, 0.0, 1.0);
+    }
+    """
+
+    /// Копирование кадра из `GL_TEXTURE_RECTANGLE` (IOSurface нейросети) в RGBA8 FBO GPU-фолбэка.
+    private static let copyRectFS = """
+    #version 330 core
+    in vec2 vUV;
+    out vec4 FragColor;
+
+    uniform sampler2DRect uSrc;
+    uniform vec2 uTexSize;
+
+    void main() {
+        FragColor = vec4(texture(uSrc, vUV * uTexSize).rgb, 1.0);
     }
     """
 

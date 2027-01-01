@@ -313,7 +313,7 @@ private struct TabPillView: View, Equatable {
             }
 
             if let posterURL = tab.posterURL {
-                CachedPosterView(url: posterURL, title: "", cornerRadius: 3)
+                CachedPosterView(url: posterURL, title: "", cornerRadius: 3, maxPixelSize: 180)
                     .frame(width: 16, height: 23)
                     .overlay(
                         RoundedRectangle(cornerRadius: 3)
@@ -409,6 +409,7 @@ private struct TabPillView: View, Equatable {
         .scaleEffect(isDragging ? 1.02 : 1.0)
         .overlay(
             TabDragOverlayView(
+                isActive: isActive,
                 hasCloseButton: !tab.isPinned && (isHovering || isActive),
                 isPinned: tab.isPinned,
                 onSelect: onSelect,
@@ -426,6 +427,7 @@ private struct TabPillView: View, Equatable {
 /// Нативный AppKit-перехватчик клика и перетаскивания вкладки с `mouseDownCanMoveWindow = false`:
 /// гарантирует, что перетаскивание вкладки в зоне titlebar НИКОГДА не двигает окно macOS.
 private struct TabDragOverlayView: NSViewRepresentable {
+    let isActive: Bool
     let hasCloseButton: Bool
     let isPinned: Bool
     let onSelect: () -> Void
@@ -445,6 +447,7 @@ private struct TabDragOverlayView: NSViewRepresentable {
     }
 
     private func update(_ view: TabDragNSView) {
+        view.isActive = isActive
         view.hasCloseButton = hasCloseButton
         view.isPinned = isPinned
         view.onSelect = onSelect
@@ -455,6 +458,7 @@ private struct TabDragOverlayView: NSViewRepresentable {
     }
 
     final class TabDragNSView: NSView {
+        var isActive: Bool = false
         var hasCloseButton: Bool = false
         var isPinned: Bool = false
         var onSelect: (() -> Void)?
@@ -480,10 +484,12 @@ private struct TabDragOverlayView: NSViewRepresentable {
         }
 
         override func mouseDown(with event: NSEvent) {
-            guard let win = self.window else {
+            // Переключаем вкладку мгновенно на mouseDown (как в Safari/Chrome),
+            // не дожидаясь отпускания кнопки мыши и не теряя клик при микросдвиге курсора.
+            if !isActive {
                 onSelect?()
-                return
             }
+            guard let win = self.window else { return }
             let wasMovable = win.isMovable
             win.isMovable = false
             defer {
@@ -524,8 +530,6 @@ private struct TabDragOverlayView: NSViewRepresentable {
             if didStartDrag {
                 didStartDrag = false
                 onDragEnded?()
-            } else {
-                onSelect?()
             }
         }
 

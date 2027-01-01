@@ -9,6 +9,25 @@ struct ReactionsView: View {
     @EnvironmentObject private var appState: AppState
     var isActive: Bool = true
 
+    var body: some View {
+        ReactionsContentView(isActive: isActive, palette: palette, appState: appState)
+            .equatable()
+    }
+}
+
+/// Сетка оценок не пересобирает ряды и карточки, пока раздел скрыт под другим экраном.
+private struct ReactionsContentView: View, Equatable {
+    let isActive: Bool
+    let palette: ThemePalette
+    let appState: AppState
+
+    static func == (lhs: ReactionsContentView, rhs: ReactionsContentView) -> Bool {
+        if !lhs.isActive && !rhs.isActive {
+            return lhs.palette.isDark == rhs.palette.isDark
+        }
+        return false
+    }
+
     enum ReactionTab: String, CaseIterable, Identifiable {
         case liked = "Нравится"
         case disliked = "Не моё"

@@ -69,7 +69,10 @@ public final class ScrubPreviewGenerator: @unchecked Sendable {
         let targetTime = CMTime(seconds: Double(bucket), preferredTimescale: 600)
 
         return await withCheckedContinuation { continuation in
+            var resumed = false
             generator.generateCGImageAsynchronously(for: targetTime) { [weak self] cgImage, _, _ in
+                guard !resumed else { return }
+                resumed = true
                 guard let cgImage else {
                     continuation.resume(returning: nil)
                     return

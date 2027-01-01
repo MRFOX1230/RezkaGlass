@@ -17,14 +17,14 @@ public final class PosterImageCache: @unchecked Sendable {
     private let diskDirectory: URL
     private let lock = NSLock()
     private var headers: [String: String] = [:]
-    private var inFlightTasks: [URL: Task<NSImage?, Never>] = [:]
+    private var inFlightTasks: [String: Task<NSImage?, Never>] = [:]
     private var inFlightBackdrops: [URL: Task<NSImage?, Never>] = [:]
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private let urlSession: URLSession
 
     private init() {
-        memoryCache.countLimit = 600
-        memoryCache.totalCostLimit = 160 * 1024 * 1024
+        memoryCache.countLimit = 1200
+        memoryCache.totalCostLimit = 280 * 1024 * 1024
         backdropCache.countLimit = 40
         backdropCache.totalCostLimit = 12 * 1024 * 1024
 
@@ -45,9 +45,15 @@ public final class PosterImageCache: @unchecked Sendable {
         }
     }
 
+    /// Ключ памяти учитывает и URL, и запрошенный размер: иначе маленький превью-постер (180 px)
+    /// из истории или «Продолжить просмотр» подменял бы большой постер на странице тайтла и в каталоге.
+    private func memoryCacheKey(for url: URL, maxPixelSize: Int) -> String {
+        "\(url.absoluteString)|px=\(maxPixelSize)"
+    }
+
     /// Мгновенная синхронная проверка памяти (для отрисовки на 1-м кадре без мигания скелетона).
-    public func cachedImage(for url: URL) -> NSImage? {
-        memoryCache.object(forKey: url.absoluteString as NSString)
+    public func cachedImage(for url: URL, maxPixelSize: Int = 720) -> NSImage? {
+        memoryCache.object(forKey: memoryCacheKey(for: url, maxPixelSize: maxPixelSize) as NSString)
     }
 
     public func cachedBackdrop(for url: URL) -> NSImage? {
@@ -56,8 +62,8 @@ public final class PosterImageCache: @unchecked Sendable {
 
     /// Фоново прогревает дисковый/сетевой кэш и предекодирует постеры в RAM (`memoryCache`),
     /// чтобы при прокрутке `CachedPosterView` отдавал готовый bitmap синхронно на 1-м кадре без единой перерисовки.
-    public func prefetch(urls: [URL], maxPixelSize: Int = 360) {
-        let missing = urls.filter { memoryCache.object(forKey: $0.absoluteString as NSString) == nil }
+    public func prefetch(urls: [URL], maxPixelSize: Int = 720) {
+        let missing = urls.filter { memoryCache.object(forKey: memoryCacheKey(for: $0, maxPixelSize: maxPixelSize) as NSString) == nil }
         guard !missing.isEmpty else { return }
         Task.detached(priority: .utility) { [weak self] in
             guard let self else { return }
@@ -79,14 +85,15 @@ public final class PosterImageCache: @unchecked Sendable {
         }
     }
 
-    public func image(for url: URL, maxPixelSize: Int = 360) async -> NSImage? {
-        let key = url.absoluteString as NSString
+    public func image(for url: URL, maxPixelSize: Int = 720) async -> NSImage? {
+        let memKey = memoryCacheKey(for: url, maxPixelSize: maxPixelSize)
+        let key = memKey as NSString
         if let mem = memoryCache.object(forKey: key) {
             return mem
         }
 
-        // Дедупликация параллельных запросов на один URL
-        let existing: Task<NSImage?, Never>? = lock.withLock { inFlightTasks[url] }
+        // Дедупликация параллельных запросов на один URL и один размер
+        let existing: Task<NSImage?, Never>? = lock.withLock { inFlightTasks[memKey] }
         if let existing {
             return await existing.value
         }
@@ -95,7 +102,7 @@ public final class PosterImageCache: @unchecked Sendable {
             guard let self else { return nil }
             defer {
                 self.lock.withLock {
-                    _ = self.inFlightTasks.removeValue(forKey: url)
+                    _ = self.inFlightTasks.removeValue(forKey: memKey)
                 }
             }
 
@@ -154,7 +161,7 @@ public final class PosterImageCache: @unchecked Sendable {
         }
 
         lock.withLock {
-            inFlightTasks[url] = task
+            inFlightTasks[memKey] = task
         }
         return await task.value
     }
@@ -180,7 +187,7 @@ public final class PosterImageCache: @unchecked Sendable {
                 }
             }
 
-            guard let baseImage = await self.image(for: url, maxPixelSize: 600),
+            guard let baseImage = await self.image(for: url),
                   let cgBase = baseImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
                 return nil
             }
@@ -265,20 +272,22 @@ public struct CachedPosterView: View, Equatable {
     public let url: URL?
     public let title: String
     public var cornerRadius: CGFloat = 13
+    public var maxPixelSize: Int = 720
 
     public static func == (lhs: CachedPosterView, rhs: CachedPosterView) -> Bool {
-        lhs.url == rhs.url && lhs.cornerRadius == rhs.cornerRadius
+        lhs.url == rhs.url && lhs.cornerRadius == rhs.cornerRadius && lhs.maxPixelSize == rhs.maxPixelSize
     }
 
     @LocalState private var image: NSImage?
     @LocalState private var loadedURL: URL?
     @LocalState private var loadTask: Task<Void, Never>?
 
-    public init(url: URL?, title: String, cornerRadius: CGFloat = 13) {
+    public init(url: URL?, title: String, cornerRadius: CGFloat = 13, maxPixelSize: Int = 720) {
         self.url = url
         self.title = title
         self.cornerRadius = cornerRadius
-        if let url, let cached = PosterImageCache.shared.cachedImage(for: url) {
+        self.maxPixelSize = maxPixelSize
+        if let url, let cached = PosterImageCache.shared.cachedImage(for: url, maxPixelSize: maxPixelSize) {
             self._image = LocalState(wrappedValue: cached)
             self._loadedURL = LocalState(wrappedValue: url)
         } else {
@@ -290,28 +299,28 @@ public struct CachedPosterView: View, Equatable {
     public var body: some View {
         let resolvedImage: NSImage? = {
             if loadedURL == url, let image { return image }
-            return url.flatMap { PosterImageCache.shared.cachedImage(for: $0) }
+            return url.flatMap { PosterImageCache.shared.cachedImage(for: $0, maxPixelSize: maxPixelSize) }
         }()
 
-        Color.clear
-            .overlay {
-                if let resolvedImage {
-                    Image(nsImage: resolvedImage)
-                        .resizable()
-                        .interpolation(.medium)
-                        .scaledToFill()
-                } else {
-                    Color.gray.opacity(0.14)
-                        .onAppear {
-                            triggerLoadIfNeeded()
-                        }
-                        .onDisappear {
-                            loadTask?.cancel()
-                            loadTask = nil
-                        }
-                }
+        Group {
+            if let resolvedImage {
+                Image(nsImage: resolvedImage)
+                    .resizable()
+                    .interpolation(.medium)
+                    .aspectRatio(contentMode: .fill)
+                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            } else {
+                Color.gray.opacity(0.14)
+                    .onAppear {
+                        triggerLoadIfNeeded()
+                    }
+                    .onDisappear {
+                        loadTask?.cancel()
+                        loadTask = nil
+                    }
             }
-            .modifier(OptionalCornerClip(cornerRadius: cornerRadius))
+        }
+        .modifier(OptionalCornerClip(cornerRadius: cornerRadius))
         .onChange(of: url) { _, newURL in
             loadTask?.cancel()
             loadTask = nil
@@ -320,7 +329,7 @@ public struct CachedPosterView: View, Equatable {
                 loadedURL = nil
                 return
             }
-            if let cached = PosterImageCache.shared.cachedImage(for: newURL) {
+            if let cached = PosterImageCache.shared.cachedImage(for: newURL, maxPixelSize: maxPixelSize) {
                 image = cached
                 loadedURL = newURL
             } else {
@@ -333,14 +342,15 @@ public struct CachedPosterView: View, Equatable {
 
     private func triggerLoadIfNeeded() {
         guard let targetURL = url else { return }
-        if let cached = PosterImageCache.shared.cachedImage(for: targetURL) {
+        if let cached = PosterImageCache.shared.cachedImage(for: targetURL, maxPixelSize: maxPixelSize) {
             image = cached
             loadedURL = targetURL
             return
         }
         loadTask?.cancel()
+        let pixelLimit = maxPixelSize
         loadTask = Task {
-            let loaded = await PosterImageCache.shared.image(for: targetURL)
+            let loaded = await PosterImageCache.shared.image(for: targetURL, maxPixelSize: pixelLimit)
             guard !Task.isCancelled else { return }
             if self.url == targetURL, let loaded {
                 self.image = loaded

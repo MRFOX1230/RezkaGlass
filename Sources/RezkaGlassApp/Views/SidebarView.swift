@@ -76,7 +76,7 @@ struct SidebarView: View {
                     HStack(spacing: 11) {
                         ZStack {
                             if let avatarURL = appState.accountAvatarURL {
-                                CachedPosterView(url: avatarURL, title: "", cornerRadius: 18)
+                                CachedPosterView(url: avatarURL, title: "", cornerRadius: 18, maxPixelSize: 180)
                                     .frame(width: 36, height: 36)
                                     .clipShape(Circle())
                             } else {

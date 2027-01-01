@@ -83,7 +83,6 @@ struct WatchHistoryView: View {
                 isActive: isActive,
                 serverWatchHistory: appState.serverWatchHistory,
                 continueWatching: appState.continueWatching,
-                ratingsCount: appState.ratingsByTitleId.count,
                 isLoadingHistory: appState.isLoadingHistory,
                 palette: palette,
                 appState: appState
@@ -99,7 +98,7 @@ struct WatchHistoryView: View {
 
     private var subtitleText: String {
         if appState.isAuthenticated {
-            return "Записи с сервера HDRezka (/continue/): \(appState.serverWatchHistory.count)"
+            return "Записи с сервера HDRezka: \(appState.serverWatchHistory.count)"
         }
         return "Гостевой режим · Войдите в аккаунт для загрузки серверной истории HDRezka"
     }
@@ -109,7 +108,6 @@ private struct WatchHistoryListContentView: View, Equatable {
     let isActive: Bool
     let serverWatchHistory: [ServerWatchHistoryEntry]
     let continueWatching: [WatchProgressRecord]
-    let ratingsCount: Int
     let isLoadingHistory: Bool
     let palette: ThemePalette
     let appState: AppState
@@ -125,7 +123,6 @@ private struct WatchHistoryListContentView: View, Equatable {
             && lhs.continueWatching.count == rhs.continueWatching.count
             && lhs.continueWatching.first?.id == rhs.continueWatching.first?.id
             && lhs.continueWatching.first?.positionSeconds == rhs.continueWatching.first?.positionSeconds
-            && lhs.ratingsCount == rhs.ratingsCount
             && lhs.isLoadingHistory == rhs.isLoadingHistory
             && lhs.palette.isDark == rhs.palette.isDark
     }
@@ -169,7 +166,8 @@ private struct WatchHistoryListContentView: View, Equatable {
 
                     if serverWatchHistory.count > eagerHistoryCount {
                         LazyVStack(alignment: .leading, spacing: 10) {
-                            ForEach(serverWatchHistory.dropFirst(eagerHistoryCount)) { entry in
+                            ForEach(Array(serverWatchHistory.dropFirst(eagerHistoryCount).enumerated()), id: \.element.id) { offset, entry in
+                                let fullIndex = eagerHistoryCount + offset
                                 ServerHistoryRowView(
                                     entry: entry,
                                     ratings: appState.ratingsByTitleId[entry.item.id] ?? entry.item.embeddedRatings,
@@ -188,6 +186,17 @@ private struct WatchHistoryListContentView: View, Equatable {
                                     }
                                 )
                                 .equatable()
+                                .onAppear {
+                                    // Упреждающий прогрев следующих 24 миниатюр (180px) в RAM до попадания в экран
+                                    if offset % 12 == 0 {
+                                        let start = fullIndex + 1
+                                        let end = min(serverWatchHistory.count, start + 24)
+                                        if start < end {
+                                            let nextURLs = serverWatchHistory[start..<end].compactMap(\.item.posterURL)
+                                            PosterImageCache.shared.prefetch(urls: nextURLs, maxPixelSize: 180)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -278,13 +287,8 @@ private struct ServerHistoryRowView: View, Equatable {
             // Вся область строки (кроме правых кнопок) открывает страницу тайтла
             Button(action: onOpenDetail) {
                 HStack(spacing: 16) {
-                    CachedPosterView(url: entry.item.posterURL, title: entry.item.title, cornerRadius: 9)
+                    CachedPosterView(url: entry.item.posterURL, title: entry.item.title, cornerRadius: 9, maxPixelSize: 180)
                         .frame(width: 58, height: 86)
-                        .clipped()
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .strokeBorder(palette.border, lineWidth: 0.6)
-                        )
 
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 8) {
@@ -343,10 +347,6 @@ private struct ServerHistoryRowView: View, Equatable {
                         .foregroundStyle(palette.primaryText)
                         .frame(width: 32, height: 28)
                         .background(palette.subtleFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(palette.border, lineWidth: 0.6)
-                        )
                         .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
@@ -410,9 +410,8 @@ private struct LocalProgressRowView: View, Equatable {
         HStack(spacing: 14) {
             Button(action: onOpenDetail) {
                 HStack(spacing: 16) {
-                    CachedPosterView(url: record.posterURL, title: record.title, cornerRadius: 9)
+                    CachedPosterView(url: record.posterURL, title: record.title, cornerRadius: 9, maxPixelSize: 180)
                         .frame(width: 54, height: 80)
-                        .clipped()
 
                     VStack(alignment: .leading, spacing: 6) {
                         Text(record.title)

@@ -8,10 +8,15 @@ final class RezkaAppDelegate: NSObject, NSApplicationDelegate {
     static weak var shared: RezkaAppDelegate?
     weak var mainWindow: NSWindow?
     var onOpenMainWindow: (() -> Void)?
+    var onWillTerminate: (() -> Void)?
 
     override init() {
         super.init()
         Self.shared = self
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        onWillTerminate?()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -54,11 +59,15 @@ struct RezkaGlassApp: App {
                 .environmentObject(appState.tabManager)
                 .environmentObject(appState.player)
                 .environmentObject(appState.downloadManager)
+                .environmentObject(appState.nextEpisodeCountdown)
                 .environmentObject(appState.updater)
                 .frame(minWidth: 1160, minHeight: 760)
                 .onAppear {
                     appDelegate.onOpenMainWindow = { [openWindow] in
                         openWindow(id: "main")
+                    }
+                    appDelegate.onWillTerminate = { [weak appState] in
+                        appState?.handleAppWillTerminate()
                     }
                     if let iconURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
                        let icon = NSImage(contentsOf: iconURL) {

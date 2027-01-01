@@ -4,6 +4,26 @@ import RezkaCore
 struct LatestUpdatesView: View {
     @Environment(\.themePalette) private var palette
     @EnvironmentObject private var appState: AppState
+    var isActive: Bool = true
+
+    var body: some View {
+        LatestUpdatesContentView(isActive: isActive, palette: palette, appState: appState)
+            .equatable()
+    }
+}
+
+/// Список обновлений сериалов не пересчитывает группировку по датам, пока раздел скрыт.
+private struct LatestUpdatesContentView: View, Equatable {
+    let isActive: Bool
+    let palette: ThemePalette
+    let appState: AppState
+
+    static func == (lhs: LatestUpdatesContentView, rhs: LatestUpdatesContentView) -> Bool {
+        if !lhs.isActive && !rhs.isActive {
+            return lhs.palette.isDark == rhs.palette.isDark
+        }
+        return false
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -19,7 +39,10 @@ struct LatestUpdatesView: View {
 
                 Spacer()
 
-                Toggle("Только мои сериалы", isOn: $appState.filterUpdatesByBookmarked)
+                Toggle("Только мои сериалы", isOn: Binding(
+                    get: { appState.filterUpdatesByBookmarked },
+                    set: { appState.filterUpdatesByBookmarked = $0 }
+                ))
                     .toggleStyle(.switch)
 
                 Button("Отметить все просмотренными") {

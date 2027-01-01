@@ -32,6 +32,15 @@ public enum SidebarSection: String, CaseIterable, Identifiable {
     }
 }
 
+/// Изолированный таймер обратного отсчёта до следующей серии.
+/// Тикает раз в секунду только в баннере плеера, не перерисовывая всю страницу тайтла и остальные разделы.
+@MainActor
+public final class NextEpisodeCountdownModel: ObservableObject {
+    @Published public var secondsRemaining: Int?
+
+    public init() {}
+}
+
 @MainActor
 public final class AppState: ObservableObject {
     @Published public var config: AppConfig
@@ -176,9 +185,12 @@ public final class AppState: ObservableObject {
     public weak var mainHostWindow: NSWindow?
 
     // Автопереход на следующую серию и автодетектор опенинга / эндинга
-    @Published public var nextEpisodeCountdown: Int?
+    public let nextEpisodeCountdown = NextEpisodeCountdownModel()
     @Published public var nextEpisodeCandidate: EpisodeInfo?
     @Published public var activeSkipSegments: [SkipSegment] = []
+    /// ID реально показанного пользователю баннера «Пропустить опенинг/титры» (для клавиши Enter).
+    /// Хранится вне `@Published`, чтобы не перерисовывать наблюдателей AppState при показе/скрытии баннера.
+    public var visibleSkipPromptID: String?
     private var nextEpisodeTask: Task<Void, Never>?
     private var dismissedNextEpisodeKey: String?
     private var skipDetectTask: Task<Void, Never>?
@@ -215,6 +227,10 @@ public final class AppState: ObservableObject {
     private var detailLoadTask: Task<Void, Never>?
     private var activeDetailLoadToken: UUID = UUID()
     private var streamLoadTask: Task<Void, Never>?
+    private var commentsLoadTask: Task<Void, Never>?
+    private var commentsLoadToken: UUID = UUID()
+    private var imdbRecsTask: Task<Void, Never>?
+    private var imdbRecsToken: UUID = UUID()
     private var lastRecommendationsRefreshedAt: Date = .distantPast
     private var recsAutoRefreshTask: Task<Void, Never>?
     private var recsWakeObservers: [NSObjectProtocol] = []
@@ -240,7 +256,7 @@ public final class AppState: ObservableObject {
         }
         self.config = loadedConfig
         self.filter = CatalogFilter(sort: loadedConfig.defaultCatalogSort)
-        let tabs = TabManager()
+        let tabs = TabManager(restoreSavedTabs: !loadedConfig.closeTabsOnQuit)
         if needsAutoQualityMigration {
             tabs.resetAllTabsQualityToAuto()
         }
@@ -535,6 +551,26 @@ public final class AppState: ObservableObject {
             .store(in: &cancellables)
 
         Task {
+            // Фоново прогреваем локальный дисковый кэш открытых вкладок в RAM (0 сетевых запросов),
+            // чтобы переключение между восстановленными вкладками было мгновенным.
+            let restoredTitleIds = Array(Set(self.tabManager.tabs.map(\.titleId)))
+            if !restoredTitleIds.isEmpty {
+                Task.detached(priority: .utility) { [weak self] in
+                    var loaded: [String: MediaDetail] = [:]
+                    for tid in restoredTitleIds {
+                        if let detail = Self.loadDetailFromDiskCache(titleId: tid) {
+                            loaded[tid] = detail
+                        }
+                    }
+                    guard !loaded.isEmpty else { return }
+                    await MainActor.run { [weak self] in
+                        guard let self else { return }
+                        for (tid, detail) in loaded where self.detailCache[tid] == nil {
+                            self.detailCache[tid] = detail
+                        }
+                    }
+                }
+            }
             await importExistingWebKitCookiesIfNeeded()
             await syncPosterCacheHeaders()
             let authed = await catalogClient.isAuthenticated()
@@ -825,6 +861,20 @@ public final class AppState: ObservableObject {
             filter.page = 1
             Task { await refreshCatalog() }
         }
+    }
+
+    public func setCloseTabsOnQuit(_ enabled: Bool) {
+        guard config.closeTabsOnQuit != enabled else { return }
+        config.closeTabsOnQuit = enabled
+        try? config.save()
+    }
+
+    public func handleAppWillTerminate() {
+        player.setPaused(true)
+        if config.closeTabsOnQuit {
+            tabManager.clearAllTabsSynchronously()
+        }
+        try? config.save()
     }
 
     private func applyAppKitAppearance(_ mode: AppThemeMode) {
@@ -1766,17 +1816,38 @@ public final class AppState: ObservableObject {
         }
     }
 
+    private func cancelPendingCommentsLoad(resetPagination: Bool = true) {
+        commentsLoadTask?.cancel()
+        commentsLoadTask = nil
+        commentsLoadToken = UUID()
+        isLoadingCommentsInitial = false
+        isLoadingMoreComments = false
+        if resetPagination {
+            commentsNextPage = 2
+            hasMoreComments = false
+        }
+    }
+
     public func loadInitialReviewsIfNeeded(for detail: MediaDetail) {
         guard detail.reviews.isEmpty else {
+            cancelPendingCommentsLoad(resetPagination: false)
             self.commentsNextPage = 2
             self.hasMoreComments = detail.commentsTotalCount > detail.reviews.count
             return
         }
         let targetId = detail.item.id
+        cancelPendingCommentsLoad(resetPagination: true)
+        let token = commentsLoadToken
         isLoadingCommentsInitial = true
-        Task {
-            defer { self.isLoadingCommentsInitial = false }
-            if let page1 = try? await catalogClient.fetchCommentsPage(postId: targetId, page: 1) {
+        commentsLoadTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.commentsLoadToken == token {
+                    self.isLoadingCommentsInitial = false
+                }
+            }
+            if let page1 = try? await self.catalogClient.fetchCommentsPage(postId: targetId, page: 1) {
+                guard !Task.isCancelled, self.commentsLoadToken == token else { return }
                 if var current = self.activeDetail, current.item.id == targetId {
                     current.reviews = page1.reviews
                     self.activeDetail = current
@@ -1784,27 +1855,43 @@ public final class AppState: ObservableObject {
                     self.commentsNextPage = 2
                     self.hasMoreComments = page1.hasMore
                 }
+            } else if !Task.isCancelled, self.commentsLoadToken == token {
+                self.hasMoreComments = false
             }
         }
     }
 
     public func loadMoreReviewsForActiveTitle() {
         guard let detail = activeDetail, !isLoadingMoreComments else { return }
-        isLoadingMoreComments = true
+        let targetId = detail.item.id
         let pageToLoad = commentsNextPage
-        Task {
-            defer { isLoadingMoreComments = false }
-            if let (more, hasNext) = try? await catalogClient.fetchCommentsPage(postId: detail.item.id, page: pageToLoad),
-               var current = activeDetail, current.item.id == detail.item.id {
+        cancelPendingCommentsLoad(resetPagination: false)
+        let token = commentsLoadToken
+        isLoadingMoreComments = true
+        commentsLoadTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.commentsLoadToken == token {
+                    self.isLoadingMoreComments = false
+                }
+            }
+            if let (more, hasNext) = try? await self.catalogClient.fetchCommentsPage(postId: targetId, page: pageToLoad),
+               !Task.isCancelled,
+               self.commentsLoadToken == token,
+               var current = self.activeDetail, current.item.id == targetId {
                 let existingIds = Set(current.reviews.map(\.id))
                 let uniqueNew = more.filter { !existingIds.contains($0.id) }
-                current.reviews.append(contentsOf: uniqueNew)
-                activeDetail = current
-                detailCache[current.item.id] = current
-                commentsNextPage = pageToLoad + 1
-                hasMoreComments = hasNext
-            } else {
-                hasMoreComments = false
+                if !uniqueNew.isEmpty {
+                    current.reviews.append(contentsOf: uniqueNew)
+                    self.activeDetail = current
+                    self.detailCache[current.item.id] = current
+                    self.commentsNextPage = pageToLoad + 1
+                    self.hasMoreComments = hasNext
+                } else {
+                    self.hasMoreComments = false
+                }
+            } else if !Task.isCancelled, self.commentsLoadToken == token {
+                self.hasMoreComments = false
             }
         }
     }
@@ -1865,6 +1952,11 @@ public final class AppState: ObservableObject {
     }
 
     public func loadIMDbRecommendations(for detail: MediaDetail) {
+        imdbRecsTask?.cancel()
+        imdbRecsTask = nil
+        let token = UUID()
+        imdbRecsToken = token
+
         let cacheKey = detail.imdbId ?? "title:\(detail.item.id)"
         if let cached = imdbRecommendationsCache[cacheKey], !cached.isEmpty {
             imdbRecommendations = cached
@@ -1881,8 +1973,13 @@ public final class AppState: ObservableObject {
             || (detail.item.country?.localizedCaseInsensitiveContains("Япония") == true)
         isLoadingIMDbRecommendations = true
 
-        Task {
-            defer { self.isLoadingIMDbRecommendations = false }
+        imdbRecsTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.imdbRecsToken == token {
+                    self.isLoadingIMDbRecommendations = false
+                }
+            }
 
             // 1. Определяем imdbId: берём со страницы тайтла или резолвим через публичный API IMDb (0 запросов к HDRezka)
             var resolvedImdbId = detail.imdbId
@@ -3415,7 +3512,7 @@ public final class AppState: ObservableObject {
             self.watchHistory = entries.map(\.item)
             self.lastHistoryFetchedAt = Date()
             self.rebuildMergedSeriesUpdates()
-            PosterImageCache.shared.prefetch(urls: entries.prefix(40).compactMap(\.item.posterURL))
+            PosterImageCache.shared.prefetch(urls: entries.prefix(50).compactMap(\.item.posterURL), maxPixelSize: 180)
             self.historyStatusMessage = entries.isEmpty
                 ? (isAuthenticated ? "На сервере HDRezka пока нет записей истории просмотров." : "Для загрузки истории с серверов HDRezka войдите в свой профиль.")
                 : nil
@@ -3948,6 +4045,7 @@ public final class AppState: ObservableObject {
             detailLoadTask?.cancel()
             streamLoadTask?.cancel()
             skipDetectTask?.cancel()
+            cancelPendingCommentsLoad(resetPagination: true)
             isLoadingDetail = false
             isStartingPlayback = autoPlay
             streamDiagnosis = nil
@@ -4051,13 +4149,15 @@ public final class AppState: ObservableObject {
         detailLoadTask?.cancel()
         streamLoadTask?.cancel()
         skipDetectTask?.cancel()
+        imdbRecsTask?.cancel()
+        imdbRecsTask = nil
+        imdbRecsToken = UUID()
+        cancelPendingCommentsLoad(resetPagination: true)
         lastSkipDetectKey = nil
         activeSkipSegments = []
+        visibleSkipPromptID = nil
 
-        let cachedDetail = detailCache[session.titleId] ?? Self.loadDetailFromDiskCache(titleId: session.titleId)
-        if let cachedDetail, detailCache[session.titleId] == nil {
-            detailCache[session.titleId] = cachedDetail
-        }
+        let cachedDetail = detailCache[session.titleId]
 
         if autoPlay {
             player.prepareForTabSwitch(
@@ -4100,7 +4200,9 @@ public final class AppState: ObservableObject {
                     self.loadedPlayerContextKey = self.playerContextKey(for: normalizedSession)
                     self.loadStreamForSession(normalizedSession, detail: cached, autoPlay: true)
                     self.detectIntroOutroIfNeeded(duration: max(normalizedSession.duration, self.player.duration, 1440))
-                } else {
+                } else if self.player.currentStreamURL != nil
+                    || abs(self.player.currentTime - normalizedSession.playbackTimestamp) >= 0.5
+                    || abs(self.player.duration - normalizedSession.duration) >= 0.5 {
                     self.player.stopForIdle(preserveTime: normalizedSession.playbackTimestamp, preserveDuration: normalizedSession.duration)
                 }
             }
@@ -4134,10 +4236,21 @@ public final class AppState: ObservableObject {
                 }
             }
             do {
-                let detail = try await catalogClient.fetchDetail(for: session.pageURL)
+                // Сначала проверяем локальный дисковый кэш на фоновом потоке (не блокируя Main Thread),
+                // и только при отсутствии кэша идём на зеркало HDRezka.
+                let diskCached = await Task.detached(priority: .userInitiated) {
+                    Self.loadDetailFromDiskCache(titleId: session.titleId)
+                }.value
                 guard !Task.isCancelled, self.activeDetailLoadToken == loadToken else { return }
+                let detail: MediaDetail
+                if let diskCached {
+                    detail = diskCached
+                } else {
+                    detail = try await catalogClient.fetchDetail(for: session.pageURL)
+                    guard !Task.isCancelled, self.activeDetailLoadToken == loadToken else { return }
+                    Self.saveDetailToDiskCache(detail)
+                }
                 self.detailCache[session.titleId] = detail
-                Self.saveDetailToDiskCache(detail)
                 if let orig = detail.item.originalTitle, !orig.isEmpty {
                     for part in orig.components(separatedBy: CharacterSet(charactersIn: "/|")) {
                         self.linkIMDbTitleToRezkaItem(recTitle: part, rezkaItem: detail.item)
@@ -4344,6 +4457,7 @@ public final class AppState: ObservableObject {
         skipDetectTask?.cancel()
         lastSkipDetectKey = nil
         activeSkipSegments = []
+        visibleSkipPromptID = nil
         guard let session = tabManager.activeTab, let detail = activeDetail else { return }
         triedFallbackURLs.removeAll()
         streamDiagnosis = nil
@@ -4564,7 +4678,7 @@ public final class AppState: ObservableObject {
             ? "Сезон \(tab.season) · Серия \(tab.episode)" + (tab.selectedDubbingName.map { " · \($0)" } ?? "")
             : tab.selectedDubbingName
         let posterURL = tab.posterURL ?? activeDetail?.item.posterURL
-        let cachedPoster = posterURL.flatMap { PosterImageCache.shared.cachedImage(for: $0) }
+        let cachedPoster = posterURL.flatMap { PosterImageCache.shared.cachedImage(for: $0, maxPixelSize: 512) }
         mediaKeys.updateNowPlaying(
             title: tab.title,
             subtitle: subtitle,
@@ -4611,16 +4725,16 @@ public final class AppState: ObservableObject {
         cancelNextEpisodeCountdown(rememberDismissed: false)
         nextEpisodeCandidate = next
         let startSeconds = max(3, seconds)
-        nextEpisodeCountdown = startSeconds
+        nextEpisodeCountdown.secondsRemaining = startSeconds
 
         nextEpisodeTask = Task { [weak self] in
             for remaining in stride(from: startSeconds, through: 1, by: -1) {
                 if Task.isCancelled { return }
-                self?.nextEpisodeCountdown = remaining
+                self?.nextEpisodeCountdown.secondsRemaining = remaining
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
             if !Task.isCancelled {
-                self?.nextEpisodeCountdown = nil
+                self?.nextEpisodeCountdown.secondsRemaining = nil
                 self?.nextEpisodeCandidate = nil
                 self?.nextEpisodeTask = nil
                 self?.selectEpisode(season: next.season, episode: next.episode)
@@ -4634,13 +4748,45 @@ public final class AppState: ObservableObject {
         selectEpisode(season: next.season, episode: next.episode)
     }
 
+    /// Активация видимой подсказки плеера клавишей Enter / keypad Enter:
+    /// приоритет у карточки «Следующая серия · Смотреть сейчас», затем у баннера пропуска опенинга/эндинга.
+    public func confirmVisiblePlayerPrompt() -> Bool {
+        if nextEpisodeCountdown.secondsRemaining != nil, nextEpisodeCandidate != nil {
+            playNextEpisodeNow()
+            return true
+        }
+        guard let visibleID = visibleSkipPromptID else { return false }
+        let segments = !activeSkipSegments.isEmpty
+            ? activeSkipSegments
+            : (activeStreamBundle?.skipSegments ?? [])
+        guard let activeSkip = segments.first(where: {
+            $0.id == visibleID
+                && player.currentTime >= $0.startSeconds
+                && player.currentTime < ($0.endSeconds - 4)
+        }) else {
+            visibleSkipPromptID = nil
+            return false
+        }
+        visibleSkipPromptID = nil
+        let isEndingNearEnd = (activeSkip.kind == .credits
+            && player.duration > 0
+            && activeSkip.endSeconds >= player.duration - 15
+            && nextEpisodeForActiveTab() != nil)
+        if isEndingNearEnd {
+            selectNextEpisode()
+        } else {
+            player.seek(to: activeSkip.endSeconds)
+        }
+        return true
+    }
+
     public func cancelNextEpisodeCountdown(rememberDismissed: Bool = true) {
         if rememberDismissed, let session = tabManager.activeTab {
             dismissedNextEpisodeKey = "\(session.titleId)|s\(session.season)e\(session.episode)"
         }
         nextEpisodeTask?.cancel()
         nextEpisodeTask = nil
-        nextEpisodeCountdown = nil
+        nextEpisodeCountdown.secondsRemaining = nil
         nextEpisodeCandidate = nil
     }
 

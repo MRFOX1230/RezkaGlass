@@ -760,7 +760,7 @@ public enum RecommendationEngine {
             let b = s.bucket
             let reason: String = {
                 if s.isLikedRewatch {
-                    return "Для перепросмотра · Вы лайкнули"
+                    return "Для перепросмотра"
                 }
                 if b.seedIds.count >= 3 {
                     return "Точное попадание · совпало по \(b.seedIds.count) тайтлам"

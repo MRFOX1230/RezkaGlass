@@ -8,6 +8,25 @@ struct BookmarksFoldersView: View {
     @EnvironmentObject private var appState: AppState
     var isActive: Bool = true
 
+    var body: some View {
+        BookmarksFoldersContentView(isActive: isActive, palette: palette, appState: appState)
+            .equatable()
+    }
+}
+
+/// Тяжёлая сетка закладок не пересобирается, пока раздел скрыт под другим экраном.
+private struct BookmarksFoldersContentView: View, Equatable {
+    let isActive: Bool
+    let palette: ThemePalette
+    let appState: AppState
+
+    static func == (lhs: BookmarksFoldersContentView, rhs: BookmarksFoldersContentView) -> Bool {
+        if !lhs.isActive && !rhs.isActive {
+            return lhs.palette.isDark == rhs.palette.isDark
+        }
+        return false
+    }
+
     private enum FolderEditorMode {
         case create
         case rename
@@ -262,6 +281,18 @@ struct BookmarksFoldersView: View {
                                 }
                             }
                             .onAppear {
+                                if rowIndex % 3 == 0 {
+                                    let prefetchStart = rowIndex + 1
+                                    let prefetchEnd = min(rowChunks.count, prefetchStart + 2)
+                                    if prefetchStart < prefetchEnd {
+                                        let urls = rowChunks[prefetchStart..<prefetchEnd]
+                                            .flatMap(\.items)
+                                            .compactMap(\.posterURL)
+                                        if !urls.isEmpty {
+                                            PosterImageCache.shared.prefetch(urls: urls, maxPixelSize: 720)
+                                        }
+                                    }
+                                }
                                 if rowIndex >= max(0, rowChunks.count - 2) && appState.hasMoreBookmarkPages && !appState.isLoadingMoreBookmarks {
                                     Task { await appState.loadMoreBookmarks() }
                                 }

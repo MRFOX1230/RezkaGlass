@@ -390,6 +390,7 @@ public struct AppConfig: Codable, Hashable, Sendable {
     public var downloadDirectoryPath: String?
     public var autoCheckUpdates: Bool
     public var defaultCatalogSort: CatalogSort
+    public var closeTabsOnQuit: Bool
 
     public init(
         appearance: AppearanceConfig = AppearanceConfig(),
@@ -400,7 +401,8 @@ public struct AppConfig: Codable, Hashable, Sendable {
         onboardingCompleted: Bool = false,
         downloadDirectoryPath: String? = nil,
         autoCheckUpdates: Bool = true,
-        defaultCatalogSort: CatalogSort = .popular
+        defaultCatalogSort: CatalogSort = .popular,
+        closeTabsOnQuit: Bool = false
     ) {
         self.appearance = appearance
         self.mirror = mirror
@@ -411,10 +413,11 @@ public struct AppConfig: Codable, Hashable, Sendable {
         self.downloadDirectoryPath = downloadDirectoryPath
         self.autoCheckUpdates = autoCheckUpdates
         self.defaultCatalogSort = defaultCatalogSort
+        self.closeTabsOnQuit = closeTabsOnQuit
     }
 
     enum CodingKeys: String, CodingKey {
-        case appearance, mirror, ratings, player, enhancements, onboardingCompleted, downloadDirectoryPath, autoCheckUpdates, defaultCatalogSort
+        case appearance, mirror, ratings, player, enhancements, onboardingCompleted, downloadDirectoryPath, autoCheckUpdates, defaultCatalogSort, closeTabsOnQuit
     }
 
     public init(from decoder: Decoder) throws {
@@ -428,6 +431,7 @@ public struct AppConfig: Codable, Hashable, Sendable {
         self.downloadDirectoryPath = try? container.decodeIfPresent(String.self, forKey: .downloadDirectoryPath)
         self.autoCheckUpdates = (try? container.decode(Bool.self, forKey: .autoCheckUpdates)) ?? true
         self.defaultCatalogSort = (try? container.decode(CatalogSort.self, forKey: .defaultCatalogSort)) ?? .popular
+        self.closeTabsOnQuit = (try? container.decode(Bool.self, forKey: .closeTabsOnQuit)) ?? false
     }
 
     public static var defaultDownloadsDirectoryURL: URL {

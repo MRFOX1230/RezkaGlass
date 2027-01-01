@@ -878,9 +878,10 @@ public actor CatalogClient {
         ]
         guard let url = components?.url else { throw CatalogClientError.invalidURL }
         var request = makeRequest(url: url, method: "GET")
+        request.timeoutInterval = min(config.requestTimeoutSeconds, 10)
         request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
 
-        let (data, _) = try await performGated(request, retryGETOnTimeout: true)
+        let (data, _) = try await performGated(request, retryGETOnTimeout: false)
         guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             return ([], false)
         }
@@ -1202,16 +1203,27 @@ public actor CatalogClient {
     // MARK: - Networking
 
     private func performGated(_ request: URLRequest, retryGETOnTimeout: Bool = true) async throws -> (Data, URLResponse) {
+        if Task.isCancelled {
+            throw CancellationError()
+        }
         if let blockedUntil = accessBlockedUntil, blockedUntil > Date() {
             throw CatalogClientError.antiBotChallenge(url: request.url ?? config.resolvedBaseURL)
         }
         await requestGate.acquire()
+        if Task.isCancelled {
+            await requestGate.release()
+            throw CancellationError()
+        }
         // Строго последовательная подача запросов к зеркалу HDRezka (1 одновременно) с мягкой паузой (180–260 мс),
         // чтобы не создавать всплески нагрузки и при этом сохранять быстрые переходы между страницами.
         let minSpacing = Double.random(in: 0.18...0.26)
         let elapsed = Date().timeIntervalSince(lastRequestStartedAt)
         if elapsed < minSpacing {
             try? await Task.sleep(nanoseconds: UInt64((minSpacing - elapsed) * 1_000_000_000))
+        }
+        if Task.isCancelled {
+            await requestGate.release()
+            throw CancellationError()
         }
         lastRequestStartedAt = Date()
         do {

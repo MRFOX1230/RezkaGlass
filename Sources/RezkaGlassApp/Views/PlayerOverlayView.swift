@@ -3,6 +3,62 @@ import AppKit
 import RezkaCore
 import RezkaPlayer
 
+
+/// Изолированный контроллер видимости HUD плеера.
+/// Хранит таймеры/таймстемпы и `isHUDVisible` вне SwiftUI-состояния страницы тайтла:
+/// движение мыши и автоскрытие HUD перерисовывают только сам оверлей, а не всю страницу с сезонами/отзывами.
+@MainActor
+final class PlayerHUDController: ObservableObject {
+    @Published var isHUDVisible: Bool = true
+
+    weak var appState: AppState?
+    private var hideHUDTask: Task<Void, Never>?
+    private var lastPointerActivityAt: CFTimeInterval = 0
+
+    func registerPointerActivity(respectPopovers: Bool = false) {
+        let now = CFAbsoluteTimeGetCurrent()
+        if !isHUDVisible {
+            isHUDVisible = true
+        }
+        NSCursor.setHiddenUntilMouseMoves(false)
+        guard now - lastPointerActivityAt >= 0.35 || hideHUDTask == nil else { return }
+        lastPointerActivityAt = now
+        hideHUDTask?.cancel()
+        hideHUDTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled, let self else { return }
+            if respectPopovers {
+                let hasOpenPopover = NSApp.windows.contains {
+                    $0.isVisible && String(describing: type(of: $0)).contains("Popover")
+                }
+                if hasOpenPopover { return }
+            }
+            if self.appState?.player.isPlaying == true {
+                self.isHUDVisible = false
+                NSCursor.setHiddenUntilMouseMoves(true)
+            }
+        }
+    }
+
+    func handlePlayingChange(_ playing: Bool, respectPopovers: Bool = false) {
+        if playing {
+            registerPointerActivity(respectPopovers: respectPopovers)
+        } else {
+            hideHUDTask?.cancel()
+            hideHUDTask = nil
+            if !isHUDVisible { isHUDVisible = true }
+            NSCursor.setHiddenUntilMouseMoves(false)
+        }
+    }
+
+    func cancel() {
+        hideHUDTask?.cancel()
+        hideHUDTask = nil
+        lastPointerActivityAt = 0
+        NSCursor.setHiddenUntilMouseMoves(false)
+    }
+}
+
 /// Плавающий стеклянный HUD поверх видеопотока (всегда использует контрастное тёмное стекло `forceDarkCinema`).
 struct PlayerOverlayView: View {
     @EnvironmentObject private var appState: AppState
@@ -10,7 +66,7 @@ struct PlayerOverlayView: View {
     @EnvironmentObject private var player: MPVEngine
 
     let detail: MediaDetail
-    let isHUDVisible: Bool
+    @ObservedObject var hud: PlayerHUDController
     @Binding var showStatsOverlay: Bool
     @Binding var isPiPMode: Bool
     let onInteraction: () -> Void
@@ -28,7 +84,7 @@ struct PlayerOverlayView: View {
 
     private var isDockVisible: Bool {
         !player.isHoldSpeedActive && (
-            isHUDVisible
+            hud.isHUDVisible
             || showEpisodesDrawer
             || showDubbingPopover
             || showQualityPopover
@@ -86,75 +142,16 @@ struct PlayerOverlayView: View {
             )
             .zIndex(20)
 
-            if let countdown = appState.nextEpisodeCountdown, let next = appState.nextEpisodeCandidate {
-                VStack {
-                    Spacer()
-                    HStack {
-                        Spacer()
-                        VStack(alignment: .leading, spacing: 11) {
-                            HStack(spacing: 8) {
-                                HStack(spacing: 5) {
-                                    Circle()
-                                        .fill(Color.cyan)
-                                        .frame(width: 6, height: 6)
-                                    Text("СЛЕДУЮЩАЯ СЕРИЯ · \(countdown) с")
-                                        .font(.system(size: 10.5, weight: .heavy, design: .rounded))
-                                        .tracking(0.5)
-                                        .foregroundStyle(.white.opacity(0.75))
-                                }
-
-                                Spacer(minLength: 10)
-
-                                Button {
-                                    onInteraction()
-                                    appState.cancelNextEpisodeCountdown()
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 10.5, weight: .bold))
-                                        .foregroundStyle(.white.opacity(0.72))
-                                        .frame(width: 24, height: 24)
-                                        .background(Color.white.opacity(0.12), in: Circle())
-                                        .contentShape(Circle())
-                                }
-                                .buttonStyle(.plain)
-                            }
-
-                            Text("Сезон \(next.season) · \(next.title)")
-                                .font(.system(size: 15.5, weight: .bold))
-                                .foregroundStyle(.white)
-                                .lineLimit(2)
-
-                            Button {
-                                onInteraction()
-                                appState.playNextEpisodeNow()
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "play.fill")
-                                        .font(.system(size: 12.5, weight: .bold))
-                                    Text("Смотреть сейчас")
-                                        .font(.system(size: 13.5, weight: .bold))
-                                }
-                                .foregroundStyle(.black)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 9.5)
-                                .background(Color.white, in: Capsule())
-                                .contentShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(16)
-                        .frame(width: 268)
-                        .liquidGlass(cornerRadius: 20, material: .hudWindow, tintOpacity: 0.10, forceDarkCinema: true)
-                        .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
-                    }
-                    .frame(maxWidth: dockMaxWidth)
-                    .padding(.horizontal, dockHorizontalPadding)
-                    .padding(.bottom, showEpisodesDrawer ? 282 : (isDockVisible ? 146 : 24))
-                }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-                .animation(.easeOut(duration: 0.22), value: isDockVisible)
-                .zIndex(25)
-            }
+            // Изолированный баннер автоперехода: секундный отсчёт перерисовывает только эту карточку,
+            // а не HUD, страницу тайтла и остальные разделы приложения.
+            NextEpisodeCountdownBanner(
+                showEpisodesDrawer: showEpisodesDrawer,
+                isDockVisible: isDockVisible,
+                dockMaxWidth: dockMaxWidth,
+                dockHorizontalPadding: dockHorizontalPadding,
+                onInteraction: onInteraction
+            )
+            .zIndex(25)
 
             if let toast = player.governorToastMessage {
                 VStack {
@@ -200,7 +197,7 @@ struct PlayerOverlayView: View {
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }
-        .animation(.easeOut(duration: 0.22), value: isHUDVisible)
+        .animation(.easeOut(duration: 0.22), value: hud.isHUDVisible)
         .animation(.easeOut(duration: 0.16), value: player.isHoldSpeedActive)
         .animation(.easeOut(duration: 0.22), value: showEpisodesDrawer)
         .animation(.easeInOut(duration: 0.22), value: player.governorToastMessage)
@@ -1072,6 +1069,90 @@ struct PlayerOverlayView: View {
     }
 }
 
+/// Карточка «Следующая серия» с собственным секундным таймером.
+/// Не подписана на `player.currentTime` и не заставляет перерисовываться родительский HUD.
+private struct NextEpisodeCountdownBanner: View {
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var countdownModel: NextEpisodeCountdownModel
+
+    let showEpisodesDrawer: Bool
+    let isDockVisible: Bool
+    let dockMaxWidth: CGFloat
+    let dockHorizontalPadding: CGFloat
+    let onInteraction: () -> Void
+
+    var body: some View {
+        if let countdown = countdownModel.secondsRemaining, let next = appState.nextEpisodeCandidate {
+            VStack {
+                Spacer()
+                HStack {
+                    Spacer()
+                    VStack(alignment: .leading, spacing: 11) {
+                        HStack(spacing: 8) {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(Color.cyan)
+                                    .frame(width: 6, height: 6)
+                                Text("СЛЕДУЮЩАЯ СЕРИЯ · \(countdown) с")
+                                    .font(.system(size: 10.5, weight: .heavy, design: .rounded))
+                                    .tracking(0.5)
+                                    .foregroundStyle(.white.opacity(0.75))
+                            }
+
+                            Spacer(minLength: 10)
+
+                            Button {
+                                onInteraction()
+                                appState.cancelNextEpisodeCountdown()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundStyle(.white.opacity(0.72))
+                                    .frame(width: 24, height: 24)
+                                    .background(Color.white.opacity(0.12), in: Circle())
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Text("Сезон \(next.season) · \(next.title)")
+                            .font(.system(size: 15.5, weight: .bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+
+                        Button {
+                            onInteraction()
+                            appState.playNextEpisodeNow()
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 12.5, weight: .bold))
+                                Text("Смотреть сейчас")
+                                    .font(.system(size: 13.5, weight: .bold))
+                            }
+                            .foregroundStyle(.black)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9.5)
+                            .background(Color.white, in: Capsule())
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(16)
+                    .frame(width: 268)
+                    .liquidGlass(cornerRadius: 20, material: .hudWindow, tintOpacity: 0.10, forceDarkCinema: true)
+                    .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
+                }
+                .frame(maxWidth: dockMaxWidth)
+                .padding(.horizontal, dockHorizontalPadding)
+                .padding(.bottom, showEpisodesDrawer ? 282 : (isDockVisible ? 146 : 24))
+            }
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .animation(.easeOut(duration: 0.22), value: isDockVisible)
+        }
+    }
+}
+
 private struct PlayerEpisodeThumbnailCard: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var downloadManager: DownloadManager
@@ -1113,7 +1194,7 @@ private struct PlayerEpisodeThumbnailCard: View {
                             ZStack {
                                 Color.black.opacity(0.45)
                                 if let posterURL = detail.item.posterURL {
-                                    CachedPosterView(url: posterURL, title: "", cornerRadius: 0)
+                                    CachedPosterView(url: posterURL, title: "", cornerRadius: 0, maxPixelSize: 360)
                                         .frame(width: 164, height: 92)
                                         .clipped()
                                         .overlay(Color.black.opacity(0.32))
@@ -1469,6 +1550,14 @@ private struct PlayerSkipSegmentBanner: View {
                 scheduleSkipButtonAutoHide(for: newSegID)
             }
         }
+        .onChange(of: visibleSkipSegmentID, initial: true) { _, newID in
+            appState.visibleSkipPromptID = newID
+        }
+        .onDisappear {
+            if appState.visibleSkipPromptID == visibleSkipSegmentID {
+                appState.visibleSkipPromptID = nil
+            }
+        }
         .onChange(of: player.isPlaying) { _, playing in
             guard let segID = currentSkipSegment?.id else { return }
             if playing {
@@ -1499,6 +1588,7 @@ private struct PlayerTimelineScrubberRow: View {
     @LocalState private var hoverPreviewImage: NSImage?
     @LocalState private var hoverPreviewBucket: Int = -1
     @LocalState private var hoverPreviewTask: Task<Void, Never>?
+    @LocalState private var hoverPreviewUnavailable: Bool = false
     @LocalState private var isTimelineHovered = false
     @LocalState private var showRemainingTime = false
 
@@ -1569,6 +1659,7 @@ private struct PlayerTimelineScrubberRow: View {
                         isTimelineHovered = false
                         if !isScrubbing {
                             hoverTimePreview = nil
+                            hoverPreviewBucket = -1
                             hoverPreviewTask?.cancel()
                         }
                     }
@@ -1593,6 +1684,7 @@ private struct PlayerTimelineScrubberRow: View {
                             player.seek(to: target)
                             if !isTimelineHovered {
                                 hoverTimePreview = nil
+                                hoverPreviewBucket = -1
                                 hoverPreviewTask?.cancel()
                             }
                         }
@@ -1621,24 +1713,31 @@ private struct PlayerTimelineScrubberRow: View {
                     let trackLeft: CGFloat = 72
                     let trackRight: CGFloat = 78
                     let trackW = max(1, rowGeo.size.width - trackLeft - trackRight)
-                    let cardW: CGFloat = 176
-                    let cardH: CGFloat = 100
                     let rawX = trackLeft + hoverFraction * trackW
-                    let clampedX = min(max(cardW / 2 - 14, rawX), max(cardW / 2 - 14, rowGeo.size.width - cardW / 2 + 14))
 
-                    VStack(spacing: 5) {
+                    if hoverPreviewImage != nil || !hoverPreviewUnavailable {
+                        let cardW: CGFloat = 176
+                        let cardH: CGFloat = 100
+                        let clampedX = min(max(cardW / 2 - 14, rawX), max(cardW / 2 - 14, rowGeo.size.width - cardW / 2 + 14))
+
                         ZStack(alignment: .bottom) {
-                            Color.black
+                            Color.black.opacity(0.92)
                             if let img = hoverPreviewImage {
                                 Image(nsImage: img)
                                     .resizable()
                                     .scaledToFill()
-                            } else if let posterURL = detail.item.posterURL {
-                                PreblurredBackdropView(url: posterURL)
-                                    .opacity(0.45)
+                                    .frame(width: cardW, height: cardH)
+                                    .clipped()
+                            } else {
+                                // Пока кадр превью подгружается — чистый тёмный фон с индикатором (без размытого постера)
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(.white.opacity(0.75))
+                                    .frame(width: cardW, height: cardH - 22)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                             }
                             LinearGradient(
-                                colors: [Color.clear, Color.black.opacity(0.75)],
+                                colors: [Color.clear, Color.black.opacity(0.78)],
                                 startPoint: .center,
                                 endPoint: .bottom
                             )
@@ -1647,7 +1746,7 @@ private struct PlayerTimelineScrubberRow: View {
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 3)
-                                .background(Color.black.opacity(0.78), in: Capsule())
+                                .background(Color.black.opacity(0.80), in: Capsule())
                                 .padding(.bottom, 6)
                         }
                         .frame(width: cardW, height: cardH)
@@ -1657,8 +1756,25 @@ private struct PlayerTimelineScrubberRow: View {
                                 .strokeBorder(Color.white.opacity(0.28), lineWidth: 1)
                         )
                         .shadow(color: .black.opacity(0.55), radius: 14, y: 6)
+                        .position(x: clampedX, y: -(cardH / 2 + 27))
+                    } else {
+                        // Если поток не поддерживает извлечение кадров превью — компактная капсула со временем
+                        let pillHalfW: CGFloat = 42
+                        let clampedX = min(max(pillHalfW, rawX), max(pillHalfW, rowGeo.size.width - pillHalfW))
+
+                        Text(formatPlayerClock(preview))
+                            .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .background(Color.black.opacity(0.84), in: Capsule())
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(Color.white.opacity(0.26), lineWidth: 0.9)
+                            )
+                            .shadow(color: .black.opacity(0.45), radius: 10, y: 4)
+                            .position(x: clampedX, y: -22)
                     }
-                    .position(x: clampedX, y: -(cardH / 2 + 27))
                 }
                 .allowsHitTesting(false)
             }
@@ -1667,6 +1783,13 @@ private struct PlayerTimelineScrubberRow: View {
             hoverPreviewTask?.cancel()
             hoverPreviewImage = nil
             hoverPreviewBucket = -1
+            hoverPreviewUnavailable = false
+        }
+        .onChange(of: detail.item.id) { _, _ in
+            hoverPreviewTask?.cancel()
+            hoverPreviewImage = nil
+            hoverPreviewBucket = -1
+            hoverPreviewUnavailable = false
         }
     }
 
@@ -1679,20 +1802,33 @@ private struct PlayerTimelineScrubberRow: View {
         if let cached = ScrubPreviewGenerator.shared.cachedFrame(for: url, at: seconds) {
             hoverPreviewBucket = bucket
             hoverPreviewImage = cached
+            hoverPreviewUnavailable = false
             return
         }
         guard bucket != hoverPreviewBucket else { return }
         hoverPreviewBucket = bucket
         let headers = player.currentStreamHeaders
+        let fallbackURL = player.currentStreamURL
 
         hoverPreviewTask?.cancel()
         hoverPreviewTask = Task {
-            try? await Task.sleep(nanoseconds: 55_000_000)
+            try? await Task.sleep(nanoseconds: 40_000_000)
             guard !Task.isCancelled else { return }
-            let img = await ScrubPreviewGenerator.shared.frame(for: url, headers: headers, at: seconds)
-            guard !Task.isCancelled, let img else { return }
-            if self.hoverPreviewBucket == bucket {
-                self.hoverPreviewImage = img
+            var img = await ScrubPreviewGenerator.shared.frame(for: url, headers: headers, at: seconds)
+            if img == nil, let fallbackURL, fallbackURL != url, !Task.isCancelled {
+                img = await ScrubPreviewGenerator.shared.frame(for: fallbackURL, headers: headers, at: seconds)
+            }
+            guard !Task.isCancelled else { return }
+            if let img {
+                if self.hoverPreviewBucket == bucket {
+                    self.hoverPreviewImage = img
+                    self.hoverPreviewUnavailable = false
+                }
+            } else if self.hoverPreviewBucket == bucket {
+                self.hoverPreviewBucket = -1
+                if self.hoverPreviewImage == nil {
+                    self.hoverPreviewUnavailable = true
+                }
             }
         }
     }

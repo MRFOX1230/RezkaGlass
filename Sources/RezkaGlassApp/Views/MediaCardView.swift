@@ -109,15 +109,6 @@ struct MediaCardView: View, Equatable {
             CachedPosterView(url: item.posterURL, title: item.title, cornerRadius: 13)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if let badge = item.statusBadge, !badge.isEmpty {
-                LinearGradient(
-                    colors: [Color.clear, Color.black.opacity(0.62)],
-                    startPoint: .center,
-                    endPoint: .bottom
-                )
-                .cornerRadius(13)
-            }
-
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .top, spacing: 6) {
                     if let onQuickBookmark {
@@ -125,18 +116,16 @@ struct MediaCardView: View, Equatable {
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(isBookmarked ? .yellow : .white.opacity(0.92))
                             .frame(width: 24, height: 24)
-                            .background(Color.black.opacity(0.78), in: Circle())
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(
-                                        isBookmarked ? Color.yellow.opacity(0.80) : Color.white.opacity(0.18),
-                                        lineWidth: 0.9
-                                    )
+                            .background(
+                                isBookmarked ? Color.yellow.opacity(0.28) : Color.black.opacity(0.76),
+                                in: Circle()
                             )
                             .contentShape(Circle())
                             .onTapGesture(perform: onQuickBookmark)
                     }
-                    RatingBadgesView(ratings: ratings ?? item.embeddedRatings, compact: true, isDark: palette.isDark)
+                    if let effectiveRatings = ratings ?? item.embeddedRatings, !effectiveRatings.isEmpty {
+                        RatingBadgesView(ratings: effectiveRatings, compact: true, isDark: palette.isDark)
+                    }
                     Spacer(minLength: 4)
                     if onToggleLike != nil || onToggleDislike != nil {
                         HStack(spacing: 4) {
