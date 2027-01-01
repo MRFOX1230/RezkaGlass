@@ -518,7 +518,6 @@ public final class MPVMetalNSView: NSView {
         if let win = window, win.firstResponder !== self {
             win.makeFirstResponder(self)
         }
-        onPointerActivity?()
         if isMouseHold2xActive {
             cancelMouseHold()
         }

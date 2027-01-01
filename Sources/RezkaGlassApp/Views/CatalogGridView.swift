@@ -808,15 +808,23 @@ private struct CatalogGridContentView: View, Equatable {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 13.5))
                 .foregroundStyle(palette.secondaryText)
-            TextField("Поиск по названию...", text: Binding(
-                get: { appState.searchQuery },
-                set: { appState.scheduleSearch($0) }
-            ), onEditingChanged: { editing in
-                isSearchFocused = editing
-            })
-            .textFieldStyle(.plain)
-            .font(.system(size: 14))
-            .foregroundStyle(palette.primaryText)
+            if isActive {
+                TextField("Поиск по названию...", text: Binding(
+                    get: { appState.searchQuery },
+                    set: { appState.scheduleSearch($0) }
+                ), onEditingChanged: { editing in
+                    isSearchFocused = editing
+                })
+                .textFieldStyle(.plain)
+                .font(.system(size: 14))
+                .foregroundStyle(palette.primaryText)
+            } else {
+                Text(appState.searchQuery.isEmpty ? "Поиск по названию..." : appState.searchQuery)
+                    .font(.system(size: 14))
+                    .foregroundStyle(appState.searchQuery.isEmpty ? palette.mutedText : palette.primaryText)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
 
             if !appState.searchQuery.isEmpty {
                 Button {

@@ -133,10 +133,18 @@ private struct CollectionsContentView: View, Equatable {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12.5))
                     .foregroundStyle(palette.mutedText)
-                TextField("Фильтр подборок…", text: $filterText)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(palette.primaryText)
+                if isActive {
+                    TextField("Фильтр подборок…", text: $filterText)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(palette.primaryText)
+                } else {
+                    Text(filterText.isEmpty ? "Фильтр подборок…" : filterText)
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(filterText.isEmpty ? palette.mutedText : palette.primaryText)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 if !filterText.isEmpty {
                     Button {
                         filterText = ""

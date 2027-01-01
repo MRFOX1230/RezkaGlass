@@ -313,6 +313,10 @@ private struct FullscreenPlayerContainerView: View {
             hud.appState = appState
             hud.handlePlayingChange(playing, respectPopovers: true)
         }
+        .onReceive(appState.player.$isHoldSpeedActive.removeDuplicates()) { active in
+            hud.appState = appState
+            hud.handleHoldSpeedChange(active, respectPopovers: true)
+        }
     }
 
     private func registerPointerActivity() {
@@ -404,6 +408,7 @@ struct MainShellView: View {
                             .background(canvasBG)
                             .opacity(activeSection == .home ? 1 : 0)
                             .allowsHitTesting(activeSection == .home)
+                            .disabled(activeSection != .home)
                             .zIndex(activeSection == .home ? 2 : 0)
 
                             if visitedSections.contains(.collections) {
@@ -411,6 +416,7 @@ struct MainShellView: View {
                                     .background(canvasBG)
                                     .opacity(activeSection == .collections ? 1 : 0)
                                     .allowsHitTesting(activeSection == .collections)
+                                    .disabled(activeSection != .collections)
                                     .zIndex(activeSection == .collections ? 2 : 0)
                             }
 
@@ -419,6 +425,7 @@ struct MainShellView: View {
                                     .background(canvasBG)
                                     .opacity(activeSection == .updates ? 1 : 0)
                                     .allowsHitTesting(activeSection == .updates)
+                                    .disabled(activeSection != .updates)
                                     .zIndex(activeSection == .updates ? 2 : 0)
                             }
 
@@ -427,6 +434,7 @@ struct MainShellView: View {
                                     .background(canvasBG)
                                     .opacity(activeSection == .bookmarks ? 1 : 0)
                                     .allowsHitTesting(activeSection == .bookmarks)
+                                    .disabled(activeSection != .bookmarks)
                                     .zIndex(activeSection == .bookmarks ? 2 : 0)
                             }
 
@@ -435,6 +443,7 @@ struct MainShellView: View {
                                     .background(canvasBG)
                                     .opacity(activeSection == .history ? 1 : 0)
                                     .allowsHitTesting(activeSection == .history)
+                                    .disabled(activeSection != .history)
                                     .zIndex(activeSection == .history ? 2 : 0)
                             }
 
@@ -443,6 +452,7 @@ struct MainShellView: View {
                                     .background(canvasBG)
                                     .opacity(activeSection == .reactions ? 1 : 0)
                                     .allowsHitTesting(activeSection == .reactions)
+                                    .disabled(activeSection != .reactions)
                                     .zIndex(activeSection == .reactions ? 2 : 0)
                             }
 
@@ -451,6 +461,7 @@ struct MainShellView: View {
                                     .background(canvasBG)
                                     .opacity(activeSection == .downloads ? 1 : 0)
                                     .allowsHitTesting(activeSection == .downloads)
+                                    .disabled(activeSection != .downloads)
                                     .zIndex(activeSection == .downloads ? 2 : 0)
                             }
 
@@ -459,6 +470,7 @@ struct MainShellView: View {
                                     .background(canvasBG)
                                     .opacity(activeSection == .settings ? 1 : 0)
                                     .allowsHitTesting(activeSection == .settings)
+                                    .disabled(activeSection != .settings)
                                     .zIndex(activeSection == .settings ? 2 : 0)
                             }
 

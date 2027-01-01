@@ -59,6 +59,33 @@ final class PlayerHUDController: ObservableObject {
         }
     }
 
+    func handleHoldSpeedChange(_ active: Bool, respectPopovers: Bool = false) {
+        if active {
+            hideHUDTask?.cancel()
+            hideHUDTask = nil
+            if isHUDVisible {
+                isHUDVisible = false
+            }
+            NSCursor.setHiddenUntilMouseMoves(true)
+        } else if appState?.player.isPlaying == true {
+            if !isHUDVisible {
+                // После отпускания ЛКМ (mouseUp) macOS может автоматически вернуть видимость курсора
+                // в том же цикле событий: скрываем его сразу и подтверждаем через 60 мс.
+                NSCursor.setHiddenUntilMouseMoves(true)
+                hideHUDTask?.cancel()
+                hideHUDTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: 60_000_000)
+                    guard !Task.isCancelled, let self else { return }
+                    if !self.isHUDVisible && self.appState?.player.isPlaying == true {
+                        NSCursor.setHiddenUntilMouseMoves(true)
+                    }
+                }
+            } else {
+                registerPointerActivity(respectPopovers: respectPopovers)
+            }
+        }
+    }
+
     func cancel() {
         hideHUDTask?.cancel()
         hideHUDTask = nil

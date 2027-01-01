@@ -1128,6 +1128,10 @@ struct TitleDetailPlayerView: View {
         .onDisappear {
             hud.cancel()
         }
+        .onReceive(appState.player.$isHoldSpeedActive.removeDuplicates()) { active in
+            hud.appState = appState
+            hud.handleHoldSpeedChange(active)
+        }
     }
 
     private func streamDiagnosticCard(_ diagnosis: StreamFailureDiagnosis) -> some View {

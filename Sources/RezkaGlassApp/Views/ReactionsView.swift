@@ -215,6 +215,7 @@ private struct ReactionsContentView: View, Equatable {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .textSelection(.disabled)
     }
 }
 
