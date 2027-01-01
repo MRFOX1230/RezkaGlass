@@ -165,81 +165,113 @@ struct CollectionsView: View {
     }
 
     private var collectionsListBody: some View {
-        ScrollView {
+        GeometryReader { scrollGeo in
+            let viewportW = max(320, scrollGeo.size.width)
             let items = filteredCollections
-            let cols = collectionColumnCount
-            let usableWidth = max(600, containerWidth - 48)
+            let cols = viewportW >= 1480 ? 4 : 3
+            let usableWidth = max(600, viewportW - 48)
             let spacing: CGFloat = 18
             let cardWidth = floor((usableWidth - spacing * CGFloat(cols - 1)) / CGFloat(cols))
             let cardHeight = floor(cardWidth * 0.56)
 
-            LazyVStack(alignment: .leading, spacing: 18) {
-                if appState.isLoadingCollections && appState.collections.isEmpty {
-                    HStack(spacing: 10) {
-                        ProgressView().controlSize(.small)
-                        Text("Загрузка подборок с HDRezka…")
-                            .font(.system(size: 14))
-                            .foregroundStyle(palette.secondaryText)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.top, 80)
-                } else if items.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "rectangle.stack")
-                            .font(.system(size: 40))
-                            .foregroundStyle(palette.mutedText)
-                        Text(appState.collectionsError ?? (filterText.isEmpty ? "Подборки не загружены" : "Ничего не найдено по запросу «\(filterText)»"))
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(palette.primaryText)
-                        Button("Повторить") {
-                            Task { await appState.refreshCollections(force: true) }
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 18) {
+                    if appState.isLoadingCollections && appState.collections.isEmpty {
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small)
+                            Text("Загрузка подборок с HDRezka…")
+                                .font(.system(size: 14))
+                                .foregroundStyle(palette.secondaryText)
                         }
-                        .buttonStyle(.borderedProminent)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 80)
-                } else {
-                    let chunks = chunkCollections(items, columns: cols)
-                    ForEach(chunks) { chunk in
-                        CollectionChunkRowView(
-                            chunk: chunk,
-                            columns: cols,
-                            spacing: spacing,
-                            cardHeight: cardHeight,
-                            palette: palette,
-                            onOpen: { appState.openCollection($0) }
-                        )
-                        .equatable()
-                        .frame(height: cardHeight)
-                    }
-
-                    if appState.hasMoreCollections && filterText.isEmpty {
-                        HStack {
-                            Spacer()
-                            if appState.isLoadingMoreCollections {
-                                HStack(spacing: 8) {
-                                    ProgressView().controlSize(.small)
-                                    Text("Загрузка следующих подборок…")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(palette.secondaryText)
-                                }
-                            } else {
-                                Button("Загрузить ещё подборки") {
-                                    Task { await appState.loadMoreCollections() }
-                                }
-                                .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.top, 80)
+                    } else if items.isEmpty {
+                        VStack(spacing: 12) {
+                            Image(systemName: "rectangle.stack")
+                                .font(.system(size: 40))
+                                .foregroundStyle(palette.mutedText)
+                            Text(appState.collectionsError ?? (filterText.isEmpty ? "Подборки не загружены" : "Ничего не найдено по запросу «\(filterText)»"))
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(palette.primaryText)
+                            Button("Повторить") {
+                                Task { await appState.refreshCollections(force: true) }
                             }
-                            Spacer()
+                            .buttonStyle(.borderedProminent)
                         }
-                        .padding(.vertical, 12)
-                        .onAppear {
-                            Task { await appState.loadMoreCollections() }
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 80)
+                    } else {
+                        let chunks = chunkCollections(items, columns: cols)
+                        let eagerCount = min(14, chunks.count)
+
+                        // Первые 14 рядов (до 56 карточек) монтируются сразу в VStack для плавного 120 Гц скролла
+                        VStack(alignment: .leading, spacing: 18) {
+                            ForEach(chunks.prefix(eagerCount)) { chunk in
+                                CollectionChunkRowView(
+                                    chunk: chunk,
+                                    columns: cols,
+                                    spacing: spacing,
+                                    cardHeight: cardHeight,
+                                    palette: palette,
+                                    onOpen: { appState.openCollection($0) }
+                                )
+                                .equatable()
+                                .frame(height: cardHeight)
+                            }
+                        }
+
+                        if chunks.count > eagerCount {
+                            LazyVStack(alignment: .leading, spacing: 18) {
+                                ForEach(chunks.dropFirst(eagerCount)) { chunk in
+                                    CollectionChunkRowView(
+                                        chunk: chunk,
+                                        columns: cols,
+                                        spacing: spacing,
+                                        cardHeight: cardHeight,
+                                        palette: palette,
+                                        onOpen: { appState.openCollection($0) }
+                                    )
+                                    .equatable()
+                                    .frame(height: cardHeight)
+                                }
+                            }
+                        }
+
+                        if appState.hasMoreCollections && filterText.isEmpty {
+                            HStack {
+                                Spacer()
+                                if appState.isLoadingMoreCollections {
+                                    HStack(spacing: 8) {
+                                        ProgressView().controlSize(.small)
+                                        Text("Загрузка следующих подборок…")
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(palette.secondaryText)
+                                    }
+                                } else {
+                                    Button("Загрузить ещё подборки") {
+                                        Task { await appState.loadMoreCollections() }
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                                Spacer()
+                            }
+                            .padding(.vertical, 12)
+                            .onAppear {
+                                Task { await appState.loadMoreCollections() }
+                            }
                         }
                     }
                 }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 20)
+                .frame(width: viewportW, alignment: .leading)
+                .background(
+                    VerticalScrollElasticityLock()
+                        .frame(width: 0, height: 0)
+                        .allowsHitTesting(false)
+                )
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 20)
+            .frame(width: scrollGeo.size.width, height: scrollGeo.size.height)
         }
     }
 
@@ -297,100 +329,133 @@ struct CollectionsView: View {
     }
 
     private var collectionDetailBody: some View {
-        ScrollView {
+        GeometryReader { scrollGeo in
+            let viewportW = max(320, scrollGeo.size.width)
             let cols = 6
-            let usableWidth = max(600, containerWidth - 48)
+            let usableWidth = max(600, viewportW - 48)
             let spacing: CGFloat = 16
             let cardWidth = floor((usableWidth - spacing * CGFloat(cols - 1)) / CGFloat(cols))
             let posterHeight = floor(cardWidth * 1.5)
             let cardTotalHeight = posterHeight + 63
 
-            LazyVStack(alignment: .leading, spacing: 20) {
-                if appState.isLoadingSelectedCollection && appState.selectedCollectionItems.isEmpty {
-                    HStack(spacing: 10) {
-                        ProgressView().controlSize(.small)
-                        Text("Загрузка тайтлов подборки…")
-                            .font(.system(size: 14))
-                            .foregroundStyle(palette.secondaryText)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.top, 80)
-                } else if appState.selectedCollectionItems.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "film.stack")
-                            .font(.system(size: 40))
-                            .foregroundStyle(palette.mutedText)
-                        Text("В этой подборке пока нет доступных тайтлов")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(palette.primaryText)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 80)
-                } else {
-                    let _ = appState.titleReactionsVersion
-                    let chunks = chunkMediaItems(appState.selectedCollectionItems, columns: cols)
-                    ForEach(chunks) { chunk in
-                        HStack(alignment: .top, spacing: spacing) {
-                            ForEach(chunk.items) { item in
-                                MediaCardView(
-                                    item: item,
-                                    ratings: appState.ratingsByTitleId[item.id] ?? item.embeddedRatings,
-                                    onOpen: { appState.openInTab(item, activate: true) },
-                                    onOpenNewTab: { appState.openInTab(item, activate: false) },
-                                    palette: palette,
-                                    onQuickPreview: { appState.presentQuickPreview(for: item) },
-                                    bookmarkFolders: appState.bookmarkFolders,
-                                    onAddToFolder: { folder in appState.addCardItemToBookmarkFolder(item, folder: folder) },
-                                    isLiked: appState.isTitleLiked(item),
-                                    isDisliked: appState.isTitleDisliked(item),
-                                    isBookmarked: appState.isTitleBookmarked(item),
-                                    onToggleLike: { appState.toggleLikeForTitle(item) },
-                                    onToggleDislike: { appState.toggleDislikeForTitle(item) },
-                                    onQuickBookmark: { appState.quickToggleBookmark(for: item) },
-                                    fixedPosterHeight: posterHeight
-                                )
-                                .equatable()
-                                .frame(maxWidth: .infinity)
-                                .frame(height: cardTotalHeight)
-                            }
-                            if chunk.items.count < cols {
-                                ForEach(0..<(cols - chunk.items.count), id: \.self) { _ in
-                                    Color.clear
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: cardTotalHeight)
-                                }
-                            }
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 20) {
+                    if appState.isLoadingSelectedCollection && appState.selectedCollectionItems.isEmpty {
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small)
+                            Text("Загрузка тайтлов подборки…")
+                                .font(.system(size: 14))
+                                .foregroundStyle(palette.secondaryText)
                         }
-                    }
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.top, 80)
+                    } else if appState.selectedCollectionItems.isEmpty {
+                        VStack(spacing: 12) {
+                            Image(systemName: "film.stack")
+                                .font(.system(size: 40))
+                                .foregroundStyle(palette.mutedText)
+                            Text("В этой подборке пока нет доступных тайтлов")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(palette.primaryText)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 80)
+                    } else {
+                        let _ = appState.titleReactionsVersion
+                        let chunks = chunkMediaItems(appState.selectedCollectionItems, columns: cols)
+                        let eagerCount = min(8, chunks.count)
 
-                    if appState.hasMoreSelectedCollectionPages {
-                        HStack {
-                            Spacer()
-                            if appState.isLoadingMoreSelectedCollection {
-                                HStack(spacing: 8) {
-                                    ProgressView().controlSize(.small)
-                                    Text("Загрузка следующих тайтлов…")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(palette.secondaryText)
-                                }
-                            } else {
-                                Button("Загрузить ещё") {
-                                    Task { await appState.loadSelectedCollection(reset: false) }
-                                }
-                                .buttonStyle(.bordered)
+                        VStack(alignment: .leading, spacing: 20) {
+                            ForEach(chunks.prefix(eagerCount)) { chunk in
+                                collectionMediaRow(chunk: chunk, cols: cols, spacing: spacing, posterHeight: posterHeight, cardTotalHeight: cardTotalHeight)
                             }
-                            Spacer()
                         }
-                        .padding(.vertical, 12)
-                        .onAppear {
-                            Task { await appState.loadSelectedCollection(reset: false) }
+
+                        if chunks.count > eagerCount {
+                            LazyVStack(alignment: .leading, spacing: 20) {
+                                ForEach(chunks.dropFirst(eagerCount)) { chunk in
+                                    collectionMediaRow(chunk: chunk, cols: cols, spacing: spacing, posterHeight: posterHeight, cardTotalHeight: cardTotalHeight)
+                                }
+                            }
+                        }
+
+                        if appState.hasMoreSelectedCollectionPages {
+                            HStack {
+                                Spacer()
+                                if appState.isLoadingMoreSelectedCollection {
+                                    HStack(spacing: 8) {
+                                        ProgressView().controlSize(.small)
+                                        Text("Загрузка следующих тайтлов…")
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(palette.secondaryText)
+                                    }
+                                } else {
+                                    Button("Загрузить ещё") {
+                                        Task { await appState.loadSelectedCollection(reset: false) }
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                                Spacer()
+                            }
+                            .padding(.vertical, 12)
+                            .onAppear {
+                                Task { await appState.loadSelectedCollection(reset: false) }
+                            }
                         }
                     }
                 }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 20)
+                .frame(width: viewportW, alignment: .leading)
+                .background(
+                    VerticalScrollElasticityLock()
+                        .frame(width: 0, height: 0)
+                        .allowsHitTesting(false)
+                )
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 20)
+            .frame(width: scrollGeo.size.width, height: scrollGeo.size.height)
         }
+    }
+
+    private func collectionMediaRow(
+        chunk: CollectionMediaRowChunk,
+        cols: Int,
+        spacing: CGFloat,
+        posterHeight: CGFloat,
+        cardTotalHeight: CGFloat
+    ) -> some View {
+        HStack(alignment: .top, spacing: spacing) {
+            ForEach(chunk.items) { item in
+                MediaCardView(
+                    item: item,
+                    ratings: appState.ratingsByTitleId[item.id] ?? item.embeddedRatings,
+                    onOpen: { appState.openInTab(item, activate: true) },
+                    onOpenNewTab: { appState.openInTab(item, activate: false) },
+                    palette: palette,
+                    onQuickPreview: { appState.presentQuickPreview(for: item) },
+                    bookmarkFolders: appState.bookmarkFolders,
+                    onAddToFolder: { folder in appState.addCardItemToBookmarkFolder(item, folder: folder) },
+                    isLiked: appState.isTitleLiked(item),
+                    isDisliked: appState.isTitleDisliked(item),
+                    isBookmarked: appState.isTitleBookmarked(item),
+                    onToggleLike: { appState.toggleLikeForTitle(item) },
+                    onToggleDislike: { appState.toggleDislikeForTitle(item) },
+                    onQuickBookmark: { appState.quickToggleBookmark(for: item) },
+                    fixedPosterHeight: posterHeight
+                )
+                .equatable()
+                .frame(maxWidth: .infinity)
+                .frame(height: cardTotalHeight)
+            }
+            if chunk.items.count < cols {
+                ForEach(0..<(cols - chunk.items.count), id: \.self) { _ in
+                    Color.clear
+                        .frame(maxWidth: .infinity)
+                        .frame(height: cardTotalHeight)
+                }
+            }
+        }
+        .frame(height: cardTotalHeight)
     }
 }
 
