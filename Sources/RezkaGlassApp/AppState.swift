@@ -150,10 +150,34 @@ public final class AppState: ObservableObject {
     @Published public var isLoadingTrailer: Bool = false
     @Published public var userVotedScoresByTitleId: [String: Int] = [:]
     @Published public var isSubmittingRatingVote: Bool = false
+    public enum ReviewSourceTab: String, CaseIterable, Identifiable {
+        case hdrezka = "HDRezka"
+        case kinopoisk = "Кинопоиск"
+        public var id: String { rawValue }
+    }
+
     @Published public var commentsNextPage: Int = 2
     @Published public var hasMoreComments: Bool = false
     @Published public var isLoadingCommentsInitial: Bool = false
     @Published public var isLoadingMoreComments: Bool = false
+    @Published public var activeReviewSource: ReviewSourceTab = .hdrezka
+    @Published public var kinopoiskReviews: [TitleReview] = []
+    @Published public var isLoadingKinopoiskReviews: Bool = false
+    @Published public var kinopoiskReviewsNeedsAuth: Bool = false
+    @Published public var kinopoiskReviewsError: String?
+    @Published public var showKinopoiskAuthSheet: Bool = false
+    @Published public var kinopoiskAuthURL: URL?
+    @Published public var isKinopoiskConnected: Bool = false
+    private var kinopoiskReviewsLoadedTitleId: String?
+    private var externalReviewsTask: Task<Void, Never>?
+
+    // Профиль и фильмография выбранного актёра / режиссёра с HDRezka
+    @Published public var activePersonCredit: PersonCredit?
+    @Published public var activePersonProfile: PersonProfile?
+    @Published public var isLoadingPersonProfile: Bool = false
+    @Published public var personProfileError: String?
+    private var personProfileCache: [String: PersonProfile] = [:]
+    private var personProfileTask: Task<Void, Never>?
     @Published public var showShortcutsHelpSheet: Bool = false
     @Published public var quickPreviewItem: MediaItem?
     @Published public var quickPreviewInfo: QuickPreviewInfo?
@@ -224,6 +248,7 @@ public final class AppState: ObservableObject {
     public let introOutroDetector = IntroOutroDetector()
     public let progressStore: WatchProgressStore
     public let player: MPVEngine
+    public let voiceSearch = TinyASRVoiceSearchService()
     private let mediaKeys = MediaKeyController()
 
     private var detailCache: [String: MediaDetail] = [:]
@@ -288,6 +313,7 @@ public final class AppState: ObservableObject {
         self.imdbRecommendationsService = IMDbRecommendationsService()
         self.progressStore = WatchProgressStore(scope: loadedConfig.mirror.currentScope)
         self.player = MPVEngine.shared
+        self.isKinopoiskConnected = KinopoiskWebReviewsService.shared.hasSavedSession()
 
         self.downloadManager.resolveDownloadDirectory = { [weak self] in
             self?.config.resolvedDownloadsDirectoryURL ?? AppConfig.defaultDownloadsDirectoryURL
@@ -2204,16 +2230,164 @@ public final class AppState: ObservableObject {
         }
     }
 
+    public func presentKinopoiskAuth(url: URL? = nil) {
+        kinopoiskAuthURL = url ?? URL(string: "https://www.kinopoisk.ru/")
+        showKinopoiskAuthSheet = true
+    }
+
+    public func handleCapturedKinopoiskSession(cookieHeader: String, userAgent: String?, closeSheet: Bool = true) {
+        if closeSheet {
+            showKinopoiskAuthSheet = false
+        }
+        KinopoiskWebReviewsService.shared.saveSession(cookieHeader: cookieHeader, userAgent: userAgent)
+        isKinopoiskConnected = true
+        kinopoiskReviewsNeedsAuth = false
+        kinopoiskReviewsError = nil
+        kinopoiskReviewsLoadedTitleId = nil
+        if let detail = activeDetail, activeReviewSource == .kinopoisk {
+            selectReviewSource(.kinopoisk, for: detail, forceReload: true)
+        }
+    }
+
+    public func logoutKinopoiskSession() async {
+        await KinopoiskWebReviewsService.shared.clearSession()
+        isKinopoiskConnected = false
+        kinopoiskReviews = []
+        kinopoiskReviewsLoadedTitleId = nil
+        activeReviewSource = .hdrezka
+    }
+
     private func cancelPendingCommentsLoad(resetPagination: Bool = true) {
         commentsLoadTask?.cancel()
         commentsLoadTask = nil
+        externalReviewsTask?.cancel()
+        externalReviewsTask = nil
         commentsLoadToken = UUID()
         if isLoadingCommentsInitial { isLoadingCommentsInitial = false }
         if isLoadingMoreComments { isLoadingMoreComments = false }
+        if isLoadingKinopoiskReviews { isLoadingKinopoiskReviews = false }
         if resetPagination {
             if commentsNextPage != 2 { commentsNextPage = 2 }
             if hasMoreComments { hasMoreComments = false }
+            if activeReviewSource != .hdrezka { activeReviewSource = .hdrezka }
+            if !kinopoiskReviews.isEmpty { kinopoiskReviews = [] }
+            kinopoiskReviewsNeedsAuth = false
+            kinopoiskReviewsError = nil
+            kinopoiskReviewsLoadedTitleId = nil
         }
+    }
+
+    /// Переключает вкладку отзывов (`HDRezka` / `Кинопоиск`) и лениво подгружает рецензии Кинопоиска через сессию Яндекса.
+    public func selectReviewSource(_ source: ReviewSourceTab, for detail: MediaDetail, forceReload: Bool = false) {
+        activeReviewSource = source
+        if source == .hdrezka {
+            if detail.reviews.isEmpty && !isLoadingCommentsInitial {
+                loadInitialReviewsIfNeeded(for: detail)
+            }
+            return
+        }
+
+        let titleId = detail.item.id
+        if !forceReload && kinopoiskReviewsLoadedTitleId == titleId && !kinopoiskReviewsNeedsAuth {
+            return
+        }
+
+        externalReviewsTask?.cancel()
+        isLoadingKinopoiskReviews = true
+        kinopoiskReviewsNeedsAuth = false
+        kinopoiskReviewsError = nil
+
+        let kpId = detail.kinopoiskId
+
+        externalReviewsTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.isLoadingKinopoiskReviews = false }
+
+            guard let filmId = kpId else {
+                self.kinopoiskReviews = []
+                self.kinopoiskReviewsLoadedTitleId = titleId
+                self.kinopoiskReviewsError = "На странице HDRezka не указана ссылка на Кинопоиск для этого тайтла."
+                return
+            }
+
+            guard self.isKinopoiskConnected else {
+                self.kinopoiskReviews = []
+                self.kinopoiskReviewsNeedsAuth = true
+                self.kinopoiskAuthURL = URL(string: "https://www.kinopoisk.ru/film/\(filmId)/reviews/")
+                return
+            }
+
+            let webResult = await KinopoiskWebReviewsService.shared.fetchReviews(kpId: filmId, forceReload: forceReload)
+            guard !Task.isCancelled else { return }
+
+            switch webResult {
+            case .loaded(let list):
+                self.kinopoiskReviews = list
+                self.kinopoiskReviewsLoadedTitleId = titleId
+                self.kinopoiskReviewsNeedsAuth = false
+                self.kinopoiskReviewsError = nil
+            case .authOrCaptchaRequired(let url):
+                self.kinopoiskReviews = []
+                self.kinopoiskReviewsNeedsAuth = true
+                self.kinopoiskAuthURL = url
+            case .unavailable:
+                self.kinopoiskReviews = []
+                self.kinopoiskReviewsNeedsAuth = false
+                self.kinopoiskReviewsError = "Не удалось загрузить рецензии с Кинопоиска."
+            }
+        }
+    }
+
+    // MARK: - Профиль и фильмография актёра / режиссёра с HDRezka
+
+    public func openPersonFilmography(_ person: PersonCredit) {
+        personProfileTask?.cancel()
+        activePersonCredit = person
+        personProfileError = nil
+
+        let cacheKey = person.pageURL.absoluteString
+        if let cached = personProfileCache[cacheKey] {
+            activePersonProfile = cached
+            isLoadingPersonProfile = false
+            return
+        }
+
+        activePersonProfile = nil
+        isLoadingPersonProfile = true
+        let targetURL = person.pageURL
+
+        personProfileTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.isLoadingPersonProfile = false }
+            do {
+                let profile = try await self.catalogClient.fetchPersonProfile(personURL: targetURL)
+                guard !Task.isCancelled else { return }
+                self.personProfileCache[cacheKey] = profile
+                self.activePersonProfile = profile
+            } catch CatalogClientError.antiBotChallenge(let challengeURL) {
+                guard !Task.isCancelled else { return }
+                let solved = await self.solveMirrorChallengeSilently(for: challengeURL, force: true)
+                guard !Task.isCancelled else { return }
+                if solved, let retry = try? await self.catalogClient.fetchPersonProfile(personURL: targetURL) {
+                    self.personProfileCache[cacheKey] = retry
+                    self.activePersonProfile = retry
+                    return
+                }
+                self.personProfileError = "Зеркало запросило проверку безопасности."
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.personProfileError = error.localizedDescription
+            }
+        }
+    }
+
+    public func closePersonFilmography() {
+        personProfileTask?.cancel()
+        personProfileTask = nil
+        activePersonCredit = nil
+        activePersonProfile = nil
+        isLoadingPersonProfile = false
+        personProfileError = nil
     }
 
     public func loadInitialReviewsIfNeeded(for detail: MediaDetail) {
@@ -3343,7 +3517,15 @@ public final class AppState: ObservableObject {
     }
 
     private func persistRecommendationReactions() {
-        let snapshot = UserReactionsSnapshot(
+        let snapshot = currentReactionsSnapshot()
+        UserReactionsStore.save(snapshot)
+        if !siteSeriesUpdates.isEmpty {
+            rebuildMergedSeriesUpdates()
+        }
+    }
+
+    public func currentReactionsSnapshot() -> UserReactionsSnapshot {
+        UserReactionsSnapshot(
             likedItems: likedReactionTitles,
             dislikedItems: dislikedReactionTitles,
             likedKeys: Array(likedRecommendationKeys),
@@ -3351,10 +3533,26 @@ public final class AppState: ObservableObject {
             userVotedScores: userVotedScoresByTitleId,
             dislikedGenreCounts: dislikedGenreCounts
         )
-        UserReactionsStore.save(snapshot)
-        if !siteSeriesUpdates.isEmpty {
-            rebuildMergedSeriesUpdates()
-        }
+    }
+
+    public func exportReactionsData() throws -> Data {
+        try UserReactionsStore.exportData(currentReactionsSnapshot())
+    }
+
+    @discardableResult
+    public func importReactions(from data: Data) throws -> (likedCount: Int, dislikedCount: Int, scoresCount: Int) {
+        let incoming = try UserReactionsStore.decode(from: data)
+        let merged = currentReactionsSnapshot().merged(with: incoming)
+        likedReactionTitles = merged.likedItems
+        dislikedReactionTitles = merged.dislikedItems
+        likedRecommendationKeys = Set(merged.likedKeys)
+        dismissedRecommendationKeys = Set(merged.dislikedKeys)
+        userVotedScoresByTitleId = merged.userVotedScores
+        dislikedGenreCounts = merged.dislikedGenreCounts
+        UserReactionsStore.save(merged)
+        titleReactionsVersion += 1
+        refreshPersonalizedRecommendations(force: true)
+        return (merged.likedItems.count, merged.dislikedItems.count, merged.userVotedScores.count)
     }
 
     public func dismissPersonalizedRecommendation(_ rec: RankedRecommendation) {

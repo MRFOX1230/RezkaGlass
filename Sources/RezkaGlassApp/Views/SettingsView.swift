@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 import RezkaCore
 import RezkaPlayer
 
@@ -32,6 +33,8 @@ struct SettingsView: View {
     @LocalState private var showMirrorWarning: Bool = false
     @LocalState private var showAdvancedRatingKeys: Bool = false
     @LocalState private var showSavedToast: Bool = false
+    @LocalState private var reactionsBackupMessage: String?
+    @LocalState private var reactionsBackupIsError: Bool = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -678,6 +681,40 @@ struct SettingsView: View {
                 groupDivider
 
                 settingsRow(
+                    title: "Кинопоиск (аккаунт Яндекса)",
+                    subtitle: appState.isKinopoiskConnected
+                        ? "Подключён · рецензии Кинопоиска доступны на странице тайтлов"
+                        : "Войдите во встроенном браузере, чтобы читать рецензии Кинопоиска без API-ключа"
+                ) {
+                    HStack(spacing: 8) {
+                        Button {
+                            appState.presentKinopoiskAuth()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: appState.isKinopoiskConnected ? "checkmark.circle.fill" : "person.crop.circle.badge.plus")
+                                    .font(.system(size: 12))
+                                Text(appState.isKinopoiskConnected ? "Обновить" : "Войти через Яндекс")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Color(red: 0.96, green: 0.36, blue: 0.08))
+                        .controlSize(.regular)
+
+                        if appState.isKinopoiskConnected {
+                            Button("Выйти") {
+                                Task { await appState.logoutKinopoiskSession() }
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(.red)
+                            .controlSize(.regular)
+                        }
+                    }
+                }
+
+                groupDivider
+
+                settingsRow(
                     title: "Фоновая подгрузка рейтингов КП и IMDb",
                     subtitle: "Отображение оценок на карточках и страницах тайтлов"
                 ) {
@@ -732,6 +769,52 @@ struct SettingsView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
+            }
+
+            settingsGroup(title: "Резервная копия оценок и реакций") {
+                VStack(alignment: .leading, spacing: 11) {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Экспорт и импорт оценок (JSON)")
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundStyle(palette.primaryText)
+                            Text("Нравится: \(appState.likedReactionTitles.count) · Не моё: \(appState.dislikedReactionTitles.count) · Оценок 1–10: \(appState.userVotedScoresByTitleId.count)")
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.secondaryText)
+                        }
+                        Spacer()
+
+                        Button {
+                            exportReactionsBackup()
+                        } label: {
+                            Label("Экспорт…", systemImage: "square.and.arrow.up")
+                                .font(.system(size: 12.5, weight: .medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
+
+                        Button {
+                            importReactionsBackup()
+                        } label: {
+                            Label("Импорт…", systemImage: "square.and.arrow.down")
+                                .font(.system(size: 12.5, weight: .semibold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.regular)
+                    }
+
+                    if let msg = reactionsBackupMessage {
+                        HStack(spacing: 6) {
+                            Image(systemName: reactionsBackupIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                .font(.system(size: 12))
+                            Text(msg)
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                        .foregroundStyle(reactionsBackupIsError ? Color.orange : Color.green)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
             }
         }
     }
@@ -1012,6 +1095,44 @@ struct SettingsView: View {
         Task {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             showSavedToast = false
+        }
+    }
+
+    private func exportReactionsBackup() {
+        let panel = NSSavePanel()
+        panel.title = "Экспорт оценок и реакций RezkaGlass"
+        panel.nameFieldStringValue = "RezkaGlass-Reactions.json"
+        panel.allowedContentTypes = [.json]
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let data = try appState.exportReactionsData()
+            try data.write(to: url, options: .atomic)
+            reactionsBackupIsError = false
+            reactionsBackupMessage = "Сохранено в \(url.lastPathComponent)"
+            flashSavedToast()
+        } catch {
+            reactionsBackupIsError = true
+            reactionsBackupMessage = "Не удалось сохранить файл: \(error.localizedDescription)"
+        }
+    }
+
+    private func importReactionsBackup() {
+        let panel = NSOpenPanel()
+        panel.title = "Импорт оценок и реакций RezkaGlass"
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let data = try Data(contentsOf: url)
+            let stats = try appState.importReactions(from: data)
+            reactionsBackupIsError = false
+            reactionsBackupMessage = "Импортировано · Нравится: \(stats.likedCount), Не моё: \(stats.dislikedCount), Оценок: \(stats.scoresCount)"
+            flashSavedToast()
+        } catch {
+            reactionsBackupIsError = true
+            reactionsBackupMessage = "Некорректный файл резервной копии: \(error.localizedDescription)"
         }
     }
 

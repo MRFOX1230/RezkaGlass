@@ -11,6 +11,9 @@ let package = Package(
         .library(name: "RezkaPlayer", targets: ["RezkaPlayer"]),
         .executable(name: "RezkaGlassApp", targets: ["RezkaGlassApp"])
     ],
+    dependencies: [
+        .package(url: "https://github.com/cayde-6/TinyASRSwift.git", from: "0.3.0")
+    ],
     targets: [
         .target(
             name: "CMPVBridge",
@@ -45,7 +48,11 @@ let package = Package(
         ),
         .executableTarget(
             name: "RezkaGlassApp",
-            dependencies: ["RezkaCore", "RezkaPlayer"],
+            dependencies: [
+                "RezkaCore",
+                "RezkaPlayer",
+                .product(name: "TinyASR", package: "TinyASRSwift")
+            ],
             path: "Sources/RezkaGlassApp",
             resources: [
                 .copy("../../Shaders")
@@ -53,7 +60,8 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("SwiftUI"),
-                .linkedFramework("WebKit")
+                .linkedFramework("WebKit"),
+                .linkedFramework("AVFoundation")
             ]
         ),
         .testTarget(

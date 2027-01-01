@@ -430,6 +430,8 @@ public struct TitleReview: Identifiable, Codable, Hashable, Sendable {
     public var isLiked: Bool
     public let canLike: Bool
     public let depth: Int
+    public let summary: String?
+    public let scoreText: String?
 
     public var hasSpoiler: Bool {
         parts.contains(where: \.isSpoiler)
@@ -444,7 +446,9 @@ public struct TitleReview: Identifiable, Codable, Hashable, Sendable {
         likesCount: Int = 0,
         isLiked: Bool = false,
         canLike: Bool = false,
-        depth: Int = 0
+        depth: Int = 0,
+        summary: String? = nil,
+        scoreText: String? = nil
     ) {
         self.id = id
         self.author = author
@@ -455,6 +459,8 @@ public struct TitleReview: Identifiable, Codable, Hashable, Sendable {
         self.isLiked = isLiked
         self.canLike = canLike
         self.depth = depth
+        self.summary = summary
+        self.scoreText = scoreText
     }
 }
 
@@ -688,6 +694,57 @@ public struct MediaItem: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
+/// Кликабельная персона (актёр / режиссёр) со страницы тайтла HDRezka.
+public struct PersonCredit: Identifiable, Codable, Hashable, Sendable {
+    public enum Role: String, Codable, Hashable, Sendable {
+        case director = "Режиссёр"
+        case actor = "Актёр"
+    }
+
+    public let id: String
+    public let name: String
+    public let role: Role
+    public let pageURL: URL
+    public let photoURL: URL?
+
+    public init(id: String, name: String, role: Role, pageURL: URL, photoURL: URL? = nil) {
+        self.id = id
+        self.name = name
+        self.role = role
+        self.pageURL = pageURL
+        self.photoURL = photoURL
+    }
+}
+
+/// Профиль актёра / режиссёра со страницы `/person/...` HDRezka вместе со списком его тайтлов.
+public struct PersonProfile: Hashable, Sendable {
+    public let name: String
+    public let originalName: String?
+    public let photoURL: URL?
+    public let careerText: String?
+    public let birthDateText: String?
+    public let pageURL: URL
+    public let filmography: [MediaItem]
+
+    public init(
+        name: String,
+        originalName: String? = nil,
+        photoURL: URL? = nil,
+        careerText: String? = nil,
+        birthDateText: String? = nil,
+        pageURL: URL,
+        filmography: [MediaItem] = []
+    ) {
+        self.name = name
+        self.originalName = originalName
+        self.photoURL = photoURL
+        self.careerText = careerText
+        self.birthDateText = birthDateText
+        self.pageURL = pageURL
+        self.filmography = filmography
+    }
+}
+
 public struct MediaDetail: Codable, Hashable, Sendable {
     public let item: MediaItem
     public let description: String
@@ -699,6 +756,7 @@ public struct MediaDetail: Codable, Hashable, Sendable {
     public let slogan: String?
     public let director: String?
     public let cast: [String]
+    public let persons: [PersonCredit]
     public let dubbings: [DubbingTrack]
     public let activeDubbingId: String?
     public let isSeriesPlayer: Bool
@@ -722,6 +780,7 @@ public struct MediaDetail: Codable, Hashable, Sendable {
     public let commentsTotalCount: Int
     public let isPremiumAccountDetected: Bool
     public let imdbId: String?
+    public let kinopoiskId: Int?
     /// Точные slug-идентификаторы жанров со страницы HDRezka (ключ: название жанра в нижнем регистре, значение: slug из URL, напр. `"comedy"`).
     public let genreSlugs: [String: String]?
 
@@ -736,6 +795,7 @@ public struct MediaDetail: Codable, Hashable, Sendable {
         slogan: String? = nil,
         director: String? = nil,
         cast: [String] = [],
+        persons: [PersonCredit] = [],
         dubbings: [DubbingTrack] = [],
         activeDubbingId: String? = nil,
         isSeriesPlayer: Bool? = nil,
@@ -759,6 +819,7 @@ public struct MediaDetail: Codable, Hashable, Sendable {
         commentsTotalCount: Int? = nil,
         isPremiumAccountDetected: Bool = false,
         imdbId: String? = nil,
+        kinopoiskId: Int? = nil,
         genreSlugs: [String: String]? = nil
     ) {
         self.item = item
@@ -771,6 +832,7 @@ public struct MediaDetail: Codable, Hashable, Sendable {
         self.slogan = slogan
         self.director = director
         self.cast = cast
+        self.persons = persons
         self.dubbings = dubbings
         self.activeDubbingId = activeDubbingId ?? dubbings.first?.id
         self.isSeriesPlayer = isSeriesPlayer ?? (!seasons.isEmpty || item.contentType.isEpisodic)
@@ -794,6 +856,7 @@ public struct MediaDetail: Codable, Hashable, Sendable {
         self.commentsTotalCount = commentsTotalCount ?? reviews.count
         self.isPremiumAccountDetected = isPremiumAccountDetected
         self.imdbId = imdbId
+        self.kinopoiskId = kinopoiskId
         self.genreSlugs = genreSlugs
     }
 

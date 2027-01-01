@@ -1,0 +1,15 @@
+{
+  "originHash" : "adb400c71e3a29d9e9822975ef88b4b6ec2774ccbeb9086627c3c969e1893659",
+  "pins" : [
+    {
+      "identity" : "tinyasrswift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/cayde-6/TinyASRSwift.git",
+      "state" : {
+        "revision" : "706a0c8591e524e80a542babc6b07658ccfcd8cb",
+        "version" : "0.3.0"
+      }
+    }
+  ],
+  "version" : 3
+}

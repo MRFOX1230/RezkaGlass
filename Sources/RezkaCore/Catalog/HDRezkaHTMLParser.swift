@@ -289,6 +289,8 @@ public enum HDRezkaHTMLParser {
             ?? reviews.count
         let isPremiumDetected = html.contains("b-tophead-premuser")
         let imdbId = parseIMDbTitleID(from: html)
+        let kinopoiskId = parseKinopoiskTitleID(from: html)
+        let persons = parsePersons(from: html, baseURL: baseURL)
 
         let item = MediaItem(
             id: id,
@@ -315,6 +317,7 @@ public enum HDRezkaHTMLParser {
             slogan: slogan,
             director: director,
             cast: cast,
+            persons: persons,
             dubbings: dubbings,
             activeDubbingId: activeDubbingId,
             isSeriesPlayer: isSeriesPlayer,
@@ -338,6 +341,7 @@ public enum HDRezkaHTMLParser {
             commentsTotalCount: commentsTotal,
             isPremiumAccountDetected: isPremiumDetected,
             imdbId: imdbId,
+            kinopoiskId: kinopoiskId,
             genreSlugs: genreSlugs.isEmpty ? nil : genreSlugs
         )
     }
@@ -1261,6 +1265,110 @@ public enum HDRezkaHTMLParser {
             }
         }
         return nil
+    }
+
+    public static func parseKinopoiskTitleID(from html: String) -> Int? {
+        if let direct = firstMatch(in: html, pattern: #"kinopoisk\.ru/(?:film|series)/(\d+)"#),
+           let id = Int(direct) {
+            return id
+        }
+        if let href = firstMatch(in: html, pattern: #"b-post__info_rates\s+kp[^>]*>.*?href="([^"]+)""#),
+           let helpRange = href.range(of: "/help/") {
+            var b64 = String(href[helpRange.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+            let rem = b64.count % 4
+            if rem != 0 {
+                b64 += String(repeating: "=", count: 4 - rem)
+            }
+            if let data = Data(base64Encoded: b64),
+               let decoded = String(data: data, encoding: .utf8) {
+                let unescaped = decoded.removingPercentEncoding ?? decoded
+                if let digits = firstMatch(in: unescaped, pattern: #"/(?:film|series)/(\d+)"#),
+                   let id = Int(digits) {
+                    return id
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Парсит кликабельных режиссёров и актёров (`itemprop="director"` / `itemprop="actor"`) со ссылками `/person/...`.
+    public static func parsePersons(from html: String, baseURL: URL) -> [PersonCredit] {
+        var result: [PersonCredit] = []
+        var seen = Set<String>()
+
+        func extract(itemprop: String, role: PersonCredit.Role) {
+            let pattern = #"<span[^>]*itemprop="\#(itemprop)"[^>]*>(.*?)</span>\s*</a>\s*</span>|<span[^>]*itemprop="\#(itemprop)"[^>]*>(.*?)</span>"#
+            // Более надёжный разбор по тегам `person-name-item` / `itemprop="..."`
+            let blockPattern = #"<span[^>]*itemprop="\#(itemprop)"[^>]*>[\s\S]*?</a>\s*</span>"#
+            guard let regex = cachedRegex(blockPattern) else { return }
+            let ns = html as NSString
+            let matches = regex.matches(in: html, range: NSRange(location: 0, length: ns.length))
+            for m in matches {
+                let chunk = ns.substring(with: m.range)
+                guard let href = firstMatch(in: chunk, pattern: #"href="([^"]+)""#),
+                      let rawName = firstMatch(in: chunk, pattern: #"<span[^>]*itemprop="name"[^>]*>(.*?)</span>"#)
+                        ?? firstMatch(in: chunk, pattern: #"<a[^>]*>(.*?)</a>"#) else {
+                    continue
+                }
+                let name = cleanHTML(rawName)
+                guard !name.isEmpty, let url = resolveURL(href, baseURL: baseURL) else { continue }
+                let dedupKey = "\(role.rawValue)|\(url.path.lowercased())"
+                guard !seen.contains(dedupKey) else { continue }
+                seen.insert(dedupKey)
+
+                let photoStr = firstMatch(in: chunk, pattern: #"data-photo="([^"]+)""#)
+                let photoURL: URL? = {
+                    guard let photoStr, !photoStr.isEmpty, photoStr != "null", !photoStr.contains("no-photo") else { return nil }
+                    return resolveURL(photoStr, baseURL: baseURL)
+                }()
+
+                result.append(PersonCredit(
+                    id: "\(role.rawValue)-\(url.path)",
+                    name: name,
+                    role: role,
+                    pageURL: url,
+                    photoURL: photoURL
+                ))
+            }
+            _ = pattern
+        }
+
+        extract(itemprop: "director", role: .director)
+        extract(itemprop: "actor", role: .actor)
+        return result
+    }
+
+    /// Парсит страницу персоны HDRezka (`/person/...`): фото, имя, карьеру и фильмографию.
+    public static func parsePersonProfile(from html: String, pageURL: URL, baseURL: URL) -> PersonProfile {
+        let name = firstMatch(in: html, pattern: #"<h1[^>]*>(.*?)</h1>"#).map(cleanHTML)
+            ?? firstMatch(in: html, pattern: #"class="t1"[^>]*itemprop="name"[^>]*>(.*?)</div>"#).map(cleanHTML)
+            ?? "Персона"
+        let originalName = firstMatch(in: html, pattern: #"class="t2"[^>]*itemprop="alternateName"[^>]*>(.*?)</div>"#).map(cleanHTML)
+            ?? firstMatch(in: html, pattern: #"class="b-post__origtitle"[^>]*>(.*?)</div>"#).map(cleanHTML)
+
+        let rawPhoto = firstMatch(in: html, pattern: #"b-sidecover[^>]*>.*?<img[^>]*src="([^"]+)""#)
+            ?? firstMatch(in: html, pattern: #"<img[^>]*itemprop="image"[^>]*src="([^"]+)""#)
+        let photoURL: URL? = {
+            guard let rawPhoto, !rawPhoto.isEmpty, !rawPhoto.contains("no-photo") else { return nil }
+            return resolveURL(rawPhoto, baseURL: baseURL)
+        }()
+
+        let careerText = parseInfoTableRow(in: html, headerLabel: "Карьера")
+        let birthDateText = parseInfoTableRow(in: html, headerLabel: "Дата рождения")
+
+        let rawItems = parseCatalogItems(from: html, baseURL: baseURL)
+        var seenIds = Set<String>()
+        let uniqueItems = rawItems.filter { seenIds.insert($0.id).inserted }
+
+        return PersonProfile(
+            name: name.isEmpty ? "Персона" : name,
+            originalName: (originalName?.isEmpty == false && originalName != name) ? originalName : nil,
+            photoURL: photoURL,
+            careerText: careerText,
+            birthDateText: birthDateText,
+            pageURL: pageURL,
+            filmography: uniqueItems
+        )
     }
 
     private static func parseInfoTableRow(in html: String, headerLabel: String) -> String? {

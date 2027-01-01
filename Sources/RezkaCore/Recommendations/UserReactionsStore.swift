@@ -84,6 +84,67 @@ public struct UserReactionsSnapshot: Codable, Sendable {
         self.userVotedScores = userVotedScores
         self.dislikedGenreCounts = dislikedGenreCounts
     }
+
+    /// Аккуратно объединяет текущие локальные реакции с импортированными из резервной копии,
+    /// сохраняя более свежие записи и не теряя уже поставленные оценки.
+    public func merged(with incoming: UserReactionsSnapshot) -> UserReactionsSnapshot {
+        func mergeItems(_ base: [StoredReactionTitle], _ extra: [StoredReactionTitle]) -> [StoredReactionTitle] {
+            var byKey: [String: StoredReactionTitle] = [:]
+            for item in base {
+                byKey[item.normalizedKey] = item
+            }
+            for item in extra {
+                if let existing = byKey[item.normalizedKey] {
+                    if item.updatedAt >= existing.updatedAt {
+                        byKey[item.normalizedKey] = item
+                    }
+                } else {
+                    byKey[item.normalizedKey] = item
+                }
+            }
+            return byKey.values.sorted { $0.updatedAt > $1.updatedAt }
+        }
+
+        let mergedLiked = mergeItems(likedItems, incoming.likedItems)
+        let mergedDisliked = mergeItems(dislikedItems, incoming.dislikedItems)
+
+        var mergedLikedKeys = Set(likedKeys).union(incoming.likedKeys)
+        for item in mergedLiked { mergedLikedKeys.insert(item.normalizedKey) }
+
+        var mergedDislikedKeys = Set(dislikedKeys).union(incoming.dislikedKeys)
+        for item in mergedDisliked { mergedDislikedKeys.insert(item.normalizedKey) }
+        // Если тайтл одновременно в обоих списках, оставляем в лайках только если его нет в дизлайках свежее
+        let dislikedByKey = Dictionary(uniqueKeysWithValues: mergedDisliked.map { ($0.normalizedKey, $0.updatedAt) })
+        let likedByKey = Dictionary(uniqueKeysWithValues: mergedLiked.map { ($0.normalizedKey, $0.updatedAt) })
+        for key in mergedLikedKeys.intersection(mergedDislikedKeys) {
+            let lDate = likedByKey[key] ?? .distantPast
+            let dDate = dislikedByKey[key] ?? .distantPast
+            if dDate > lDate {
+                mergedLikedKeys.remove(key)
+            } else {
+                mergedDislikedKeys.remove(key)
+            }
+        }
+
+        var mergedScores = userVotedScores
+        for (titleId, score) in incoming.userVotedScores where (1...10).contains(score) {
+            mergedScores[titleId] = score
+        }
+
+        var mergedGenres = dislikedGenreCounts
+        for (genre, count) in incoming.dislikedGenreCounts {
+            mergedGenres[genre] = max(mergedGenres[genre] ?? 0, count)
+        }
+
+        return UserReactionsSnapshot(
+            likedItems: mergedLiked.filter { mergedLikedKeys.contains($0.normalizedKey) },
+            dislikedItems: mergedDisliked.filter { mergedDislikedKeys.contains($0.normalizedKey) },
+            likedKeys: Array(mergedLikedKeys).sorted(),
+            dislikedKeys: Array(mergedDislikedKeys).sorted(),
+            userVotedScores: mergedScores,
+            dislikedGenreCounts: mergedGenres
+        )
+    }
 }
 
 /// Атомарное файловое хранилище реакций (лайки, дизлайки, личные оценки 1–10) в `~/Library/Application Support/RezkaGlass/reactions.json`.
@@ -105,5 +166,15 @@ public enum UserReactionsStore {
     public static func save(_ snapshot: UserReactionsSnapshot) {
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         try? data.write(to: fileURL, options: .atomic)
+    }
+
+    public static func exportData(_ snapshot: UserReactionsSnapshot) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(snapshot)
+    }
+
+    public static func decode(from data: Data) throws -> UserReactionsSnapshot {
+        try JSONDecoder().decode(UserReactionsSnapshot.self, from: data)
     }
 }

@@ -285,4 +285,44 @@ struct WatchProgressAndScopeTests {
         let encodedPass = CatalogClient.formURLEncode("Ab1!@#$%^&*+=?/")
         #expect(encodedPass == "Ab1%21%40%23%24%25%5E%26%2A%2B%3D%3F%2F")
     }
+
+    @Test("Экспорт/импорт оценок, рецензии Кинопоиска и парсинг актёров/фильмографии HDRezka")
+    func reactionsBackupKinopoiskReviewsAndPersonsParsing() throws {
+        let itemA = StoredReactionTitle(id: "rezka-1", normalizedKey: "matrix", title: "Матрица", year: 1999)
+        let itemB = StoredReactionTitle(id: "rezka-2", normalizedKey: "dune", title: "Дюна", year: 2021)
+        let base = UserReactionsSnapshot(
+            likedItems: [itemA],
+            likedKeys: ["matrix"],
+            userVotedScores: ["1": 9]
+        )
+        let incoming = UserReactionsSnapshot(
+            likedItems: [itemB],
+            likedKeys: ["dune"],
+            userVotedScores: ["2": 8, "3": 4]
+        )
+
+        let data = try UserReactionsStore.exportData(incoming)
+        let decoded = try UserReactionsStore.decode(from: data)
+        let merged = base.merged(with: decoded)
+        #expect(merged.likedItems.count == 2)
+        #expect(merged.userVotedScores["1"] == 9)
+        #expect(merged.userVotedScores["2"] == 8)
+        #expect(merged.userVotedScores["3"] == 4)
+
+        // Парсинг kinopoiskId из /help/<base64>
+        let b64KP = Data("https://www.kinopoisk.ru/film/301/".utf8).base64EncodedString()
+        let kpHTML = "<span class=\"b-post__info_rates kp\"><a href=\"/help/\(b64KP)/\">Кинопоиск</a></span>"
+        #expect(HDRezkaHTMLParser.parseKinopoiskTitleID(from: kpHTML) == 301)
+
+        // Парсинг актёров и режиссёров HDRezka
+        let baseURL = URL(string: "https://hdrezka.mn")!
+        let castHTML = """
+        <span class="person-name-item" itemprop="director"><a href="/person/10-wachowski/" itemprop="url"><span itemprop="name">Лана Вачовски</span></a></span>
+        <span class="person-name-item" itemprop="actor" data-photo="https://static.hdrezka.ac/i/keanu.jpg"><a href="/person/20-keanu-reeves/" itemprop="url"><span itemprop="name">Киану Ривз</span></a></span>
+        """
+        let persons = HDRezkaHTMLParser.parsePersons(from: castHTML, baseURL: baseURL)
+        #expect(persons.count == 2)
+        #expect(persons[0].role == .director && persons[0].name == "Лана Вачовски")
+        #expect(persons[1].role == .actor && persons[1].name == "Киану Ривз" && persons[1].photoURL != nil)
+    }
 }

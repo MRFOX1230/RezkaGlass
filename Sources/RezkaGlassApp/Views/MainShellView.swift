@@ -576,6 +576,27 @@ struct MainShellView: View {
             )
             .environment(\.themePalette, palette)
         }
+        .sheet(isPresented: $appState.showKinopoiskAuthSheet) {
+            WebAuthChallengeSheet(
+                targetURL: appState.kinopoiskAuthURL ?? URL(string: "https://www.kinopoisk.ru/")!,
+                mirrorHost: "kinopoisk.ru",
+                modeTitle: "Вход в Кинопоиск (Яндекс)",
+                startAtLogin: false,
+                showLoginHelperButton: false,
+                autoCloseOnIMDbReady: false,
+                onSessionCaptured: { cookieHeader, userAgent, _, closeSheet in
+                    appState.handleCapturedKinopoiskSession(
+                        cookieHeader: cookieHeader,
+                        userAgent: userAgent,
+                        closeSheet: closeSheet
+                    )
+                },
+                onCancel: {
+                    appState.showKinopoiskAuthSheet = false
+                }
+            )
+            .environment(\.themePalette, palette)
+        }
         .sheet(isPresented: $appState.showTrailerSheet) {
             if let trailerURL = appState.activeTrailerURL {
                 InAppTrailerSheet(

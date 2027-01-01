@@ -66,6 +66,11 @@ struct TitleDetailPlayerView: View {
                             .frame(maxWidth: .infinity)
                         }
                         .padding(.top, -24)
+                        .sheet(item: $appState.activePersonCredit) { credit in
+                            PersonFilmographySheet(credit: credit)
+                                .environmentObject(appState)
+                                .environment(\.themePalette, palette)
+                        }
 
                         // 3. Выбор озвучки (+ таблица популярности) и сезона (ПЕРЕД плеером)
                         dubbingAndSeasonBlock(detail)
@@ -218,13 +223,22 @@ struct TitleDetailPlayerView: View {
                                     .padding(.top, 14)
                             }
 
-                            // 8. Отзывы зрителей — плоские строки напрямую в едином LazyVStack (без вложенного LazyVStack!)
+                            // 8. Отзывы зрителей (HDRezka / Кинопоиск) — плоские строки напрямую в едином LazyVStack
                             if !appState.isActiveTabOffline {
                                 reviewsHeaderRow(detail)
                                     .frame(width: contentColW, alignment: .leading)
                                     .padding(.top, 16)
 
-                                ForEach(detail.reviews) { rev in
+                                let hasKPForTitle = detail.kinopoiskId != nil && detail.item.embeddedRatings?.kinopoisk != nil
+                                let effectiveSource: AppState.ReviewSourceTab = hasKPForTitle ? appState.activeReviewSource : .hdrezka
+                                let displayedReviews: [TitleReview] = {
+                                    switch effectiveSource {
+                                    case .hdrezka: return detail.reviews
+                                    case .kinopoisk: return appState.kinopoiskReviews
+                                    }
+                                }()
+
+                                ForEach(displayedReviews) { rev in
                                     ReviewRowView(
                                         review: rev,
                                         contentWidth: contentColW,
@@ -237,7 +251,7 @@ struct TitleDetailPlayerView: View {
                                     .frame(width: contentColW, alignment: .leading)
                                 }
 
-                                if appState.hasMoreComments {
+                                if effectiveSource == .hdrezka && appState.hasMoreComments {
                                     reviewsLoadMoreRow
                                         .padding(.top, 4)
                                         .padding(.bottom, 34)
@@ -485,7 +499,9 @@ struct TitleDetailPlayerView: View {
                         .buttonStyle(.plain)
                     } else {
                         bookmarkActionControl(detail)
-                        singleEpisodeDownloadButton(detail)
+                        if !detail.isSeriesPlayer {
+                            singleEpisodeDownloadButton(detail)
+                        }
                     }
 
                     // Лайк / Дизлайк для рекомендательной системы
@@ -617,7 +633,31 @@ struct TitleDetailPlayerView: View {
                     if let country = detail.item.country, !country.isEmpty {
                         infoRow(label: "Страна:", value: country)
                     }
-                    if let director = detail.director, !director.isEmpty {
+                    let hasInteractivePersons = !appState.isActiveTabOffline && !detail.persons.isEmpty
+                    let interactiveDirectors = detail.persons.filter { $0.role == .director }
+                    let interactiveActors = detail.persons.filter { $0.role == .actor }
+
+                    if hasInteractivePersons && !interactiveDirectors.isEmpty {
+                        HStack(alignment: .center, spacing: 14) {
+                            Text("Режиссёр:")
+                                .font(.system(size: 14.5, weight: .semibold))
+                                .foregroundStyle(palette.secondaryText)
+                                .frame(width: 138, alignment: .leading)
+
+                            let dirRow = HStack(spacing: 8) {
+                                ForEach(interactiveDirectors) { person in
+                                    PersonCreditChipView(person: person, palette: palette, compact: true) {
+                                        appState.openPersonFilmography(person)
+                                    }
+                                }
+                            }
+                            if interactiveDirectors.count <= 3 {
+                                dirRow
+                            } else {
+                                PassthroughHorizontalScrollView { dirRow }
+                            }
+                        }
+                    } else if let director = detail.director, !director.isEmpty {
                         infoRow(label: "Режиссёр:", value: director)
                     }
 
@@ -669,7 +709,25 @@ struct TitleDetailPlayerView: View {
                     if let slogan = detail.slogan, !slogan.isEmpty {
                         infoRow(label: "Слоган:", value: slogan)
                     }
-                    if !detail.cast.isEmpty {
+                    if hasInteractivePersons && !interactiveActors.isEmpty {
+                        HStack(alignment: .center, spacing: 14) {
+                            Text("В ролях:")
+                                .font(.system(size: 14.5, weight: .semibold))
+                                .foregroundStyle(palette.secondaryText)
+                                .frame(width: 138, alignment: .leading)
+
+                            PassthroughHorizontalScrollView {
+                                HStack(spacing: 8) {
+                                    ForEach(interactiveActors) { person in
+                                        PersonCreditChipView(person: person, palette: palette, compact: true) {
+                                            appState.openPersonFilmography(person)
+                                        }
+                                    }
+                                }
+                                .padding(.vertical, 1)
+                            }
+                        }
+                    } else if !detail.cast.isEmpty {
                         infoRow(label: "В ролях актеры:", value: detail.cast.prefix(12).joined(separator: ", "))
                     }
 
@@ -1746,14 +1804,78 @@ struct TitleDetailPlayerView: View {
     }
 
     private func reviewsHeaderRow(_ detail: MediaDetail) -> some View {
-        let totalLabel = max(detail.commentsTotalCount, detail.reviews.count)
+        let hasKinopoiskForTitle = detail.kinopoiskId != nil && detail.item.embeddedRatings?.kinopoisk != nil
+        let effectiveSource: AppState.ReviewSourceTab = hasKinopoiskForTitle ? appState.activeReviewSource : .hdrezka
+        let sources: [AppState.ReviewSourceTab] = [.hdrezka, .kinopoisk]
+
+        let isLoadingActive: Bool = {
+            switch effectiveSource {
+            case .hdrezka: return appState.isLoadingCommentsInitial
+            case .kinopoisk: return appState.isLoadingKinopoiskReviews
+            }
+        }()
+
+        let activeReviewsCount: Int = {
+            switch effectiveSource {
+            case .hdrezka: return max(detail.commentsTotalCount, detail.reviews.count)
+            case .kinopoisk: return appState.kinopoiskReviews.count
+            }
+        }()
+
+        let isActiveEmpty: Bool = {
+            switch effectiveSource {
+            case .hdrezka: return detail.reviews.isEmpty
+            case .kinopoisk: return appState.kinopoiskReviews.isEmpty
+            }
+        }()
+
+        let emptyMessage: String = {
+            switch effectiveSource {
+            case .hdrezka:
+                return "Комментариев к этому тайтлу пока нет или зеркало ограничило выдачу."
+            case .kinopoisk:
+                if appState.kinopoiskReviewsNeedsAuth {
+                    return "Войдите в аккаунт Кинопоиска (Яндекс) во встроенном браузере, чтобы читать рецензии прямо здесь."
+                }
+                return appState.kinopoiskReviewsError ?? "Рецензий Кинопоиска для этого тайтла не найдено."
+            }
+        }()
+
         return VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(totalLabel > 0 ? "Отзывы зрителей (\(totalLabel))" : "Отзывы зрителей")
+            HStack(spacing: 12) {
+                Text(activeReviewsCount > 0 ? "Отзывы зрителей (\(activeReviewsCount))" : "Отзывы зрителей")
                     .font(.system(size: 19, weight: .bold))
                     .foregroundStyle(palette.primaryText)
+
+                // Переключатель HDRezka / Кинопоиск показывается только если у тайтла есть рейтинг Кинопоиска
+                if hasKinopoiskForTitle {
+                    HStack(spacing: 3) {
+                        ForEach(sources) { src in
+                            let selected = effectiveSource == src
+                            Button {
+                                appState.selectReviewSource(src, for: detail)
+                            } label: {
+                                Text(src.rawValue)
+                                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                                    .foregroundStyle(selected ? .white : palette.secondaryText)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        Capsule().fill(selected ? palette.accent : Color.clear)
+                                    )
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(3)
+                    .background(palette.subtleFill, in: Capsule())
+                    .overlay(Capsule().stroke(palette.border, lineWidth: 0.7))
+                }
+
                 Spacer()
-                if appState.isLoadingCommentsInitial {
+
+                if isLoadingActive {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.small)
                         Text("Загрузка отзывов…")
@@ -1763,27 +1885,46 @@ struct TitleDetailPlayerView: View {
                 }
             }
 
-            if detail.reviews.isEmpty && !appState.isLoadingCommentsInitial {
+            if isActiveEmpty && !isLoadingActive {
                 HStack(spacing: 10) {
-                    Image(systemName: "text.bubble")
+                    Image(systemName: appState.kinopoiskReviewsNeedsAuth && appState.activeReviewSource == .kinopoisk ? "person.crop.circle.badge.plus" : "text.bubble")
                         .font(.system(size: 16))
-                        .foregroundStyle(palette.mutedText)
-                    Text("Комментариев к этому тайтлу пока нет или зеркало ограничило выдачу.")
+                        .foregroundStyle(appState.kinopoiskReviewsNeedsAuth && appState.activeReviewSource == .kinopoisk ? Color(red: 0.96, green: 0.36, blue: 0.08) : palette.mutedText)
+                    Text(emptyMessage)
                         .font(.system(size: 14))
                         .foregroundStyle(palette.secondaryText)
                     Spacer()
-                    Button {
-                        appState.loadInitialReviewsIfNeeded(for: detail)
-                    } label: {
-                        Text("Обновить")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(palette.primaryText)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(palette.subtleFill, in: Capsule())
-                            .contentShape(Capsule())
+                    if appState.activeReviewSource == .kinopoisk && appState.kinopoiskReviewsNeedsAuth {
+                        Button {
+                            appState.presentKinopoiskAuth(url: appState.kinopoiskAuthURL)
+                        } label: {
+                            Text("Войти в Кинопоиск (Яндекс)")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6.5)
+                                .background(Color(red: 0.96, green: 0.36, blue: 0.08), in: Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Button {
+                            if appState.activeReviewSource == .hdrezka {
+                                appState.loadInitialReviewsIfNeeded(for: detail)
+                            } else {
+                                appState.selectReviewSource(appState.activeReviewSource, for: detail, forceReload: true)
+                            }
+                        } label: {
+                            Text("Обновить")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(palette.primaryText)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(palette.subtleFill, in: Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
                 .padding(14)
                 .background(
@@ -2215,6 +2356,7 @@ private struct ReviewRowView: View, Equatable {
     let onToggleLike: () -> Void
 
     @LocalState private var revealedIndices: Set<Int> = []
+    @LocalState private var isExpandedLongReview: Bool = false
 
     static func == (lhs: ReviewRowView, rhs: ReviewRowView) -> Bool {
         lhs.review.id == rhs.review.id
@@ -2232,7 +2374,7 @@ private struct ReviewRowView: View, Equatable {
             : Color.white
 
         VStack(alignment: .leading, spacing: 9) {
-            HStack {
+            HStack(spacing: 8) {
                 Image(systemName: review.depth > 0 ? "arrowshape.turn.up.right.circle.fill" : "person.circle.fill")
                     .font(.system(size: 16))
                     .foregroundStyle(palette.accent)
@@ -2244,31 +2386,79 @@ private struct ReviewRowView: View, Equatable {
                         .font(.system(size: 13))
                         .foregroundStyle(palette.mutedText)
                 }
+                if let scoreText = review.scoreText, !scoreText.isEmpty {
+                    let badgeColor: Color = {
+                        switch scoreText {
+                        case "Положительный": return .green
+                        case "Отрицательный": return .red
+                        case "Нейтральный": return palette.secondaryText
+                        default: return Color(red: 0.94, green: 0.75, blue: 0.16)
+                        }
+                    }()
+                    Text(scoreText)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(badgeColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
+                        .background(badgeColor.opacity(0.14), in: Capsule())
+                }
                 Spacer()
 
-                Button(action: onToggleLike) {
-                    HStack(spacing: 5) {
-                        Image(systemName: review.isLiked ? "hand.thumbsup.fill" : "hand.thumbsup")
-                        if review.likesCount > 0 {
-                            Text("\(review.likesCount)")
+                if review.canLike {
+                    Button(action: onToggleLike) {
+                        HStack(spacing: 5) {
+                            Image(systemName: review.isLiked ? "hand.thumbsup.fill" : "hand.thumbsup")
+                            if review.likesCount > 0 {
+                                Text("\(review.likesCount)")
+                            }
                         }
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(review.isLiked ? palette.accent : palette.secondaryText)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(palette.subtleFill, in: Capsule())
+                        .contentShape(Capsule())
                     }
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(review.isLiked ? palette.accent : palette.secondaryText)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
+                    .buttonStyle(.plain)
+                } else if review.likesCount > 0 {
+                    HStack(spacing: 5) {
+                        Image(systemName: "hand.thumbsup")
+                        Text("\(review.likesCount)")
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.mutedText)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
                     .background(palette.subtleFill, in: Capsule())
-                    .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
+            }
+
+            if let summary = review.summary, !summary.isEmpty {
+                Text(summary)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(palette.primaryText)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if !review.hasSpoiler && review.parts.count == 1, let onlyText = review.parts.first?.text {
-                Text(onlyText)
+                let isLong = onlyText.count > 600
+                let shownText = (isLong && !isExpandedLongReview)
+                    ? String(onlyText.prefix(580)).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+                    : onlyText
+                Text(shownText)
                     .font(.system(size: 14.5))
                     .foregroundStyle(palette.primaryText.opacity(0.92))
                     .lineSpacing(4.5)
                     .multilineTextAlignment(.leading)
+
+                if isLong {
+                    Button(isExpandedLongReview ? "Свернуть" : "Читать полностью") {
+                        isExpandedLongReview.toggle()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(palette.accent)
+                }
             } else {
                 VStack(alignment: .leading, spacing: 7) {
                     ForEach(Array(review.parts.enumerated()), id: \.offset) { idx, part in
@@ -2308,6 +2498,274 @@ private struct ReviewRowView: View, Equatable {
         .frame(width: cardWidth, alignment: .leading)
         .background(cardFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .padding(.leading, indent)
+    }
+}
+
+// MARK: - Стильные карточки актёров/режиссёров и модальное окно фильмографии с HDRezka
+
+private struct PersonCreditChipView: View {
+    let person: PersonCredit
+    let palette: ThemePalette
+    var compact: Bool = false
+    let onTap: () -> Void
+
+    @LocalState private var isHovered: Bool = false
+
+    private var initials: String {
+        let parts = person.name.split(separator: " ").prefix(2)
+        let chars = parts.compactMap(\.first).map { String($0).uppercased() }
+        return chars.isEmpty ? "?" : chars.joined()
+    }
+
+    var body: some View {
+        let isDirector = person.role == .director
+        let avatarSize: CGFloat = compact ? 24 : 36
+        let bgFill = palette.isDark
+            ? Color(red: 0.115, green: 0.125, blue: 0.16).opacity(isHovered ? 1.0 : 0.85)
+            : Color.white.opacity(isHovered ? 1.0 : 0.94)
+
+        Button(action: onTap) {
+            HStack(spacing: compact ? 7 : 10) {
+                ZStack {
+                    if let photoURL = person.photoURL {
+                        CachedPosterView(url: photoURL, title: person.name, cornerRadius: avatarSize / 2, maxPixelSize: 96)
+                            .frame(width: avatarSize, height: avatarSize)
+                            .clipShape(Circle())
+                    } else {
+                        Circle()
+                            .fill(
+                                LinearGradient(
+                                    colors: isDirector
+                                        ? [palette.accent.opacity(0.9), palette.accent.opacity(0.5)]
+                                        : [Color.indigo.opacity(0.7), palette.accent.opacity(0.45)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .frame(width: avatarSize, height: avatarSize)
+                        Text(initials)
+                            .font(.system(size: compact ? 10 : 12.5, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                }
+
+                if compact {
+                    Text(person.name)
+                        .font(.system(size: 13, weight: isDirector ? .semibold : .medium))
+                        .foregroundStyle(palette.primaryText)
+                        .lineLimit(1)
+                } else {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(person.name)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(palette.primaryText)
+                            .lineLimit(1)
+                        Text(person.role.rawValue)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(isDirector ? palette.accent : palette.mutedText)
+                    }
+                }
+            }
+            .padding(.leading, compact ? 4 : 8)
+            .padding(.trailing, compact ? 10 : 12)
+            .padding(.vertical, compact ? 4 : 8)
+            .background(bgFill, in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        isHovered ? palette.accent.opacity(0.8) : (isDirector ? palette.accent.opacity(0.45) : palette.border),
+                        lineWidth: isHovered ? 1.1 : (isDirector ? 0.9 : 0.75)
+                    )
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            isHovered = hovering
+        }
+        .help("Показать все тайтлы с участием: \(person.name)")
+    }
+}
+
+private struct PersonFilmographySheet: View {
+    @Environment(\.themePalette) private var palette
+    @EnvironmentObject private var appState: AppState
+    let credit: PersonCredit
+
+    private let columns = [
+        GridItem(.adaptive(minimum: 155, maximum: 190), spacing: 14)
+    ]
+
+    var body: some View {
+        let profile = appState.activePersonProfile
+        let displayName = profile?.name ?? credit.name
+        let photoURL = profile?.photoURL ?? credit.photoURL
+
+        VStack(spacing: 0) {
+            // Шапка с портретом и информацией о персоне
+            HStack(alignment: .center, spacing: 16) {
+                if let photoURL {
+                    CachedPosterView(url: photoURL, title: displayName, cornerRadius: 14, maxPixelSize: 256)
+                        .frame(width: 68, height: 92)
+                        .clipped()
+                        .shadow(color: Color.black.opacity(0.28), radius: 8, y: 3)
+                } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(palette.accent.opacity(0.18))
+                            .frame(width: 68, height: 92)
+                        Image(systemName: "person.fill")
+                            .font(.system(size: 28))
+                            .foregroundStyle(palette.accent)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 8) {
+                        Text(displayName)
+                            .font(.system(size: 22, weight: .bold))
+                            .foregroundStyle(palette.primaryText)
+                            .lineLimit(1)
+
+                        Text(credit.role.rawValue)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(palette.accent)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(palette.accent.opacity(0.14), in: Capsule())
+                    }
+
+                    if let orig = profile?.originalName, !orig.isEmpty {
+                        Text(orig)
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(palette.secondaryText)
+                    }
+
+                    HStack(spacing: 12) {
+                        if let career = profile?.careerText, !career.isEmpty {
+                            Label(career, systemImage: "film")
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.mutedText)
+                                .lineLimit(1)
+                        }
+                        if let birth = profile?.birthDateText, !birth.isEmpty {
+                            Label(birth, systemImage: "calendar")
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.mutedText)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    if let count = profile?.filmography.count, count > 0 {
+                        Text("Найдено на HDRezka: \(count)")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(palette.secondaryText)
+                            .padding(.top, 2)
+                    }
+                }
+
+                Spacer()
+
+                Button {
+                    appState.closePersonFilmography()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(width: 30, height: 30)
+                        .background(palette.subtleFill, in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.escape, modifiers: [])
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 18)
+
+            Divider().overlay(palette.divider)
+
+            // Содержимое: загрузка / ошибка / сетка фильмографии
+            if appState.isLoadingPersonProfile {
+                VStack(spacing: 12) {
+                    ProgressView()
+                        .controlSize(.regular)
+                    Text("Загружаем фильмографию с HDRezka…")
+                        .font(.system(size: 14))
+                        .foregroundStyle(palette.secondaryText)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let error = appState.personProfileError {
+                VStack(spacing: 12) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 28))
+                        .foregroundStyle(.orange)
+                    Text(error)
+                        .font(.system(size: 14))
+                        .foregroundStyle(palette.secondaryText)
+                        .multilineTextAlignment(.center)
+                    Button("Повторить") {
+                        appState.openPersonFilmography(credit)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let items = profile?.filmography, !items.isEmpty {
+                ScrollView {
+                    LazyVGrid(columns: columns, spacing: 16) {
+                        ForEach(items) { item in
+                            Button {
+                                appState.closePersonFilmography()
+                                appState.openInTab(item)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    ZStack(alignment: .topTrailing) {
+                                        CachedPosterView(url: item.posterURL, title: item.title, cornerRadius: 11, maxPixelSize: 380)
+                                            .aspectRatio(2 / 3, contentMode: .fill)
+                                            .clipped()
+
+                                        Text(item.contentType.displayName)
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2.5)
+                                            .background(Color.black.opacity(0.68), in: Capsule())
+                                            .padding(6)
+                                    }
+
+                                    Text(item.title)
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(palette.primaryText)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+
+                                    if let year = item.year {
+                                        Text("\(year)")
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(palette.mutedText)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(22)
+                }
+            } else {
+                VStack(spacing: 10) {
+                    Image(systemName: "film.stack")
+                        .font(.system(size: 28))
+                        .foregroundStyle(palette.mutedText)
+                    Text("Тайтлы с участием этой персоны не найдены.")
+                        .font(.system(size: 14))
+                        .foregroundStyle(palette.secondaryText)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(width: 820, height: 620)
+        .background(palette.isDark ? Color(red: 0.08, green: 0.088, blue: 0.115) : Color(red: 0.96, green: 0.97, blue: 0.99))
     }
 }
 

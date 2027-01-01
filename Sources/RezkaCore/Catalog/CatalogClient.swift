@@ -1380,6 +1380,11 @@ public actor CatalogClient {
         return HDRezkaHTMLParser.parseDetailPage(from: html, pageURL: pageURL, baseURL: config.resolvedBaseURL)
     }
 
+    public func fetchPersonProfile(personURL: URL) async throws -> PersonProfile {
+        let html = try await fetchHTML(url: personURL, priority: .high)
+        return HDRezkaHTMLParser.parsePersonProfile(from: html, pageURL: personURL, baseURL: config.resolvedBaseURL)
+    }
+
     public struct StreamFetchResult: Sendable {
         public let bundle: StreamBundle
         public let updatedSeasons: [SeasonInfo]?

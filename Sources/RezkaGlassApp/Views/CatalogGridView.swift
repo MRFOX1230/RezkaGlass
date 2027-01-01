@@ -500,44 +500,18 @@ private struct CatalogGridContentView: View, Equatable {
     }
 
     private var searchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 13.5))
-                .foregroundStyle(palette.secondaryText)
-            if isActive {
-                TextField("Поиск по названию...", text: Binding(
-                    get: { appState.searchQuery },
-                    set: { appState.scheduleSearch($0) }
-                ), onEditingChanged: { editing in
-                    isSearchFocused = editing
-                })
-                .textFieldStyle(.plain)
-                .font(.system(size: 14))
-                .foregroundStyle(palette.primaryText)
-            } else {
-                Text(appState.searchQuery.isEmpty ? "Поиск по названию..." : appState.searchQuery)
-                    .font(.system(size: 14))
-                    .foregroundStyle(appState.searchQuery.isEmpty ? palette.mutedText : palette.primaryText)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        InlineVoiceSearchField(
+            voiceSearch: appState.voiceSearch,
+            searchQuery: Binding(
+                get: { appState.searchQuery },
+                set: { appState.scheduleSearch($0) }
+            ),
+            isActive: isActive,
+            palette: palette,
+            onFocusChanged: { editing in
+                isSearchFocused = editing
             }
-
-            if !appState.searchQuery.isEmpty {
-                Button {
-                    appState.scheduleSearch("")
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(palette.mutedText)
-                        .frame(width: 22, height: 22)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .frame(width: 265)
-        .liquidGlass(cornerRadius: 10, material: .hudWindow, tintOpacity: 0.05)
+        )
     }
 
     private var searchDropdown: some View {
@@ -1221,5 +1195,196 @@ private struct RecShimmerCard: View {
                     isGlowing = true
                 }
             }
+    }
+}
+
+/// Стильная строка поиска со встроенным локальным голосовым поиском TinyASR — без всплывающих поповеров.
+/// Подписана на `TinyASRVoiceSearchService` изолированно, чтобы анимация уровня звука не перерисовывала каталог.
+private struct InlineVoiceSearchField: View {
+    @ObservedObject var voiceSearch: TinyASRVoiceSearchService
+    @Binding var searchQuery: String
+    let isActive: Bool
+    let palette: ThemePalette
+    let onFocusChanged: (Bool) -> Void
+
+    @LocalState private var isMicHovered: Bool = false
+
+    private var isListening: Bool {
+        if case .listening = voiceSearch.state { return true }
+        return false
+    }
+
+    private var downloadProgress: Double? {
+        if case .downloadingModel(let p, _) = voiceSearch.state { return p }
+        return nil
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            HStack(spacing: 8) {
+                // Левая иконка: лупа или живой 4-полосный мини-эквалайзер при записи
+                switch voiceSearch.state {
+                case .listening(_, let level):
+                    VoiceEqualizerBars(level: level)
+                        .frame(width: 16, height: 15)
+                case .downloadingModel, .loadingModel, .finalizing:
+                    ProgressView()
+                        .controlSize(.mini)
+                        .frame(width: 16, height: 15)
+                case .error:
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.orange)
+                        .frame(width: 16, height: 15)
+                case .idle:
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(width: 16, height: 15)
+                }
+
+                // Центральное содержимое прямо внутри строки поиска
+                Group {
+                    switch voiceSearch.state {
+                    case .listening(let partial, _):
+                        Text(partial.isEmpty ? "Говорите…" : partial)
+                            .font(.system(size: 14, weight: partial.isEmpty ? .regular : .medium))
+                            .foregroundStyle(partial.isEmpty ? Color.red.opacity(0.85) : palette.primaryText)
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    case .downloadingModel(let progress, _):
+                        Text("Загрузка TinyASR… \(Int((progress * 100).rounded()))%")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(palette.secondaryText)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    case .loadingModel:
+                        Text("Запуск TinyASR…")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(palette.secondaryText)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    case .finalizing:
+                        Text("Распознавание…")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(palette.secondaryText)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    case .error(let msg):
+                        Text(msg)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(.orange)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .help(msg)
+                    case .idle:
+                        if isActive {
+                            TextField("Поиск по названию...", text: $searchQuery, onEditingChanged: onFocusChanged)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 14))
+                                .foregroundStyle(palette.primaryText)
+                        } else {
+                            Text(searchQuery.isEmpty ? "Поиск по названию..." : searchQuery)
+                                .font(.system(size: 14))
+                                .foregroundStyle(searchQuery.isEmpty ? palette.mutedText : palette.primaryText)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+
+                // Правые кнопки: очистка текста + кнопка микрофона / стоп
+                if !voiceSearch.state.isBusy && !searchQuery.isEmpty {
+                    Button {
+                        searchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(palette.mutedText)
+                            .frame(width: 20, height: 20)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if isActive {
+                    Button {
+                        if case .error = voiceSearch.state {
+                            voiceSearch.cancel()
+                        } else {
+                            voiceSearch.toggleListening { transcript, isFinal in
+                                searchQuery = transcript
+                                if isFinal {
+                                    onFocusChanged(false)
+                                }
+                            }
+                        }
+                    } label: {
+                        ZStack {
+                            switch voiceSearch.state {
+                            case .listening:
+                                Circle()
+                                    .fill(Color.red.opacity(0.2))
+                                    .frame(width: 22, height: 22)
+                                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                    .fill(Color.red)
+                                    .frame(width: 8, height: 8)
+                            case .downloadingModel, .loadingModel, .finalizing, .error:
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(palette.mutedText)
+                            case .idle:
+                                Image(systemName: "mic.fill")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(isMicHovered ? palette.accent : palette.secondaryText)
+                            }
+                        }
+                        .frame(width: 22, height: 22)
+                        .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { isMicHovered = $0 }
+                    .help(isListening ? "Остановить запись" : "Голосовой поиск (локальный TinyASR)")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+
+            // Тонкая полоска прогресса загрузки модели прямо по нижней кромке поля поиска
+            if let progress = downloadProgress {
+                GeometryReader { geo in
+                    Capsule()
+                        .fill(palette.accent)
+                        .frame(width: max(8, geo.size.width * CGFloat(progress)), height: 2.5)
+                }
+                .frame(height: 2.5)
+                .padding(.horizontal, 6)
+            }
+        }
+        .frame(width: 296)
+        .liquidGlass(cornerRadius: 10, material: .hudWindow, tintOpacity: isListening ? 0.1 : 0.05)
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(isListening ? Color.red.opacity(0.6) : Color.clear, lineWidth: 1.2)
+        )
+        .animation(.easeInOut(duration: 0.18), value: isListening)
+    }
+}
+
+/// Минималистичный 4-полосный эквалайзер, реагирующий на уровень голоса с микрофона.
+private struct VoiceEqualizerBars: View {
+    let level: Float
+    private let weights: [CGFloat] = [0.55, 1.0, 0.78, 0.45]
+
+    var body: some View {
+        let clamped = CGFloat(min(1.0, max(0.08, level)))
+        HStack(spacing: 2) {
+            ForEach(0..<4, id: \.self) { idx in
+                Capsule()
+                    .fill(Color.red)
+                    .frame(width: 2.4, height: max(3.5, 14 * clamped * weights[idx]))
+            }
+        }
+        .animation(.easeOut(duration: 0.09), value: level)
     }
 }
