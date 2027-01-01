@@ -245,6 +245,7 @@ struct SidebarView: View {
                 appState.searchSuggestions = []
                 appState.filter.contentType = nil
                 appState.filter.genre = nil
+                appState.activeGenreDisplayTitle = nil
                 appState.filter.year = nil
                 appState.filter.page = 1
                 if hadSearchOrCategory {
@@ -309,6 +310,8 @@ struct SidebarView: View {
         return Button {
             appState.selectedSection = .home
             appState.filter.contentType = type
+            appState.filter.genre = nil
+            appState.activeGenreDisplayTitle = nil
             appState.filter.page = 1
             tabManager.showCatalogHome()
             appState.switchCatalogPage(force: false)

@@ -142,19 +142,41 @@ private struct CatalogGridContentView: View, Equatable {
                         Task { await appState.refreshCatalog() }
                     }
 
+                    let genreOptions: [GenreOption] = {
+                        var options = GenreOption.options(for: appState.filter.contentType)
+                        if let activeSlug = appState.filter.genre,
+                           !activeSlug.isEmpty,
+                           !options.contains(where: { $0.slug == activeSlug }) {
+                            let label = appState.activeGenreDisplayTitle
+                                ?? GenreOption.displayTitle(forSlug: activeSlug, contentType: appState.filter.contentType)
+                                ?? activeSlug.capitalized
+                            options.append(GenreOption(slug: activeSlug, title: label))
+                        }
+                        return options
+                    }()
+
                     Picker("Жанр", selection: Binding(
                         get: { appState.filter.genre ?? "" },
                         set: {
-                            appState.filter.genre = $0.isEmpty ? nil : $0
+                            let nextSlug = $0.isEmpty ? nil : $0
+                            if appState.filter.contentType == nil,
+                               let slug = nextSlug,
+                               let inferred = GenreOption.inferredContentType(forSlug: slug) {
+                                appState.filter.contentType = inferred
+                            }
+                            appState.filter.genre = nextSlug
+                            appState.activeGenreDisplayTitle = nextSlug.flatMap {
+                                GenreOption.displayTitle(forSlug: $0, contentType: appState.filter.contentType)
+                            }
                             Task { await appState.refreshCatalog() }
                         }
                     )) {
-                        ForEach(GenreOption.allRussian) { genre in
+                        ForEach(genreOptions) { genre in
                             Text(genre.title).tag(genre.slug)
                         }
                     }
                     .pickerStyle(.menu)
-                    .frame(width: 145)
+                    .frame(width: 170)
 
                     Picker("Год", selection: Binding(
                         get: { appState.filter.year },
@@ -231,7 +253,7 @@ private struct CatalogGridContentView: View, Equatable {
                             .padding(.bottom, 8)
                         }
 
-                        if isHomeMode && !continueWatching.isEmpty && searchQuery.isEmpty {
+                        if isHomeMode && !continueWatching.isEmpty && searchQuery.isEmpty && filter.genre == nil {
                             ContinueWatchingShelfView(
                                 isActive: isActive,
                                 records: continueWatching,
@@ -302,12 +324,37 @@ private struct CatalogGridContentView: View, Equatable {
                             .padding(.top, 80)
                         } else if !rowChunks.isEmpty {
                             if isHomeMode && searchQuery.isEmpty {
-                                Text(filter.contentType == nil
-                                     ? (filter.sort == .popular ? "Популярное сейчас" : filter.sort.displayName)
-                                     : (filter.contentType?.displayName ?? "Каталог"))
-                                    .font(.system(size: 20, weight: .bold))
-                                    .foregroundStyle(palette.primaryText)
-                                    .padding(.top, 6)
+                                let baseHeading = filter.contentType == nil
+                                    ? (filter.sort == .popular ? "Популярное сейчас" : filter.sort.displayName)
+                                    : (filter.contentType?.displayName ?? "Каталог")
+                                let activeGenreName: String? = filter.genre.flatMap { slug in
+                                    appState.activeGenreDisplayTitle
+                                        ?? GenreOption.displayTitle(forSlug: slug, contentType: filter.contentType)
+                                        ?? slug.capitalized
+                                }
+                                HStack(spacing: 10) {
+                                    Text(activeGenreName.map { "\(baseHeading) · \($0)" } ?? baseHeading)
+                                        .font(.system(size: 20, weight: .bold))
+                                        .foregroundStyle(palette.primaryText)
+
+                                    if activeGenreName != nil {
+                                        Button {
+                                            appState.filter.genre = nil
+                                            appState.activeGenreDisplayTitle = nil
+                                            appState.switchCatalogPage(force: false)
+                                        } label: {
+                                            Label("Сбросить жанр", systemImage: "xmark.circle.fill")
+                                                .font(.system(size: 12.5, weight: .medium))
+                                                .foregroundStyle(palette.secondaryText)
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 4)
+                                                .background(palette.subtleFill, in: Capsule())
+                                                .overlay(Capsule().strokeBorder(palette.border, lineWidth: 0.6))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.top, 6)
                             }
 
                             ForEach(Array(rowChunks.enumerated()), id: \.element.id) { rowIndex, chunk in

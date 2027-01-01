@@ -496,4 +496,31 @@ struct HDRezkaParserTests {
         #expect(collections[1].url.absoluteString == "https://rezka.fi/collections/980-films-agatha-christie/")
         #expect(collections[1].coverURL?.absoluteString == "https://rezka.fi/i/agatha.jpg")
     }
+
+    @Test("Extracts exact HDRezka genre slugs from HTML links and resolves Russian genre titles")
+    func parsesGenreSlugsAndResolvesTitles() {
+        let html = """
+        <tr>
+          <td class="l"><h2>Жанр:</h2></td>
+          <td>
+            <a href="https://hdrezka.mn/animation/"><span itemprop="genre">Аниме</span></a>,
+            <a href="https://hdrezka.mn/animation/comedy/"><span itemprop="genre">Комедия</span></a>,
+            <a href="/animation/everyday/"><span itemprop="genre">Повседневность</span></a>,
+            <a href="https://hdrezka.mn/animation/school/"><span itemprop="genre">Школа</span></a>
+          </td>
+        </tr>
+        """
+        let slugs = HDRezkaHTMLParser.parseGenreSlugs(from: html)
+        #expect(slugs["аниме"] == nil) // `/animation/` — категория, не жанр
+        #expect(slugs["комедия"] == "comedy")
+        #expect(slugs["повседневность"] == "everyday")
+        #expect(slugs["школа"] == "school")
+
+        #expect(GenreOption.resolveSlug(forRussianTitle: "Комедия", contentType: .anime) == "comedy")
+        #expect(GenreOption.resolveSlug(forRussianTitle: "Повседневность", contentType: .anime) == "everyday")
+        #expect(GenreOption.resolveSlug(forRussianTitle: "Фантастика", contentType: .movie) == "fiction")
+        #expect(GenreOption.resolveSlug(forRussianTitle: "Мелодрама", contentType: .movie) == "melodrama")
+        #expect(GenreOption.resolveSlug(forRussianTitle: "Мелодрама", contentType: .anime) == "romance")
+        #expect(GenreOption.resolveSlug(forRussianTitle: "Сёнэн", contentType: .anime) == "shounen")
+    }
 }

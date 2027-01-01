@@ -378,6 +378,7 @@ struct MainShellView: View {
                             appState.searchSuggestions = []
                             appState.filter.contentType = nil
                             appState.filter.genre = nil
+                            appState.activeGenreDisplayTitle = nil
                             appState.filter.year = nil
                             appState.filter.page = 1
                             if hadSearchOrCategory {
@@ -535,6 +536,8 @@ struct MainShellView: View {
                 mirrorHost: "imdb.com",
                 modeTitle: "Проверка безопасности IMDb",
                 startAtLogin: false,
+                showLoginHelperButton: false,
+                autoCloseOnIMDbReady: true,
                 onSessionCaptured: { cookieHeader, userAgent, _, closeSheet in
                     appState.handleCapturedIMDbSession(
                         cookieHeader: cookieHeader,

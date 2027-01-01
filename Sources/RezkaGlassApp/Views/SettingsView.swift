@@ -371,7 +371,7 @@ struct SettingsView: View {
                             Text("Источники рекомендаций: IMDb + AniList")
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(palette.primaryText)
-                            Text("Рекомендации работают полностью независимо от серверов HDRezka.")
+                            Text("Сессия IMDb обновляется автоматически в фоне; ручное окно откроется только при CAPTCHA.")
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(palette.secondaryText)
                         }
@@ -379,12 +379,19 @@ struct SettingsView: View {
                         Button {
                             appState.presentIMDbVerification()
                         } label: {
-                            Label(
-                                appState.needsIMDbVerificationForHome ? "Подключить IMDb" : "Обновить сессию IMDb",
-                                systemImage: "shield.lefthalf.filled"
-                            )
+                            HStack(spacing: 6) {
+                                if appState.isAutoRefreshingIMDb {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: "shield.lefthalf.filled")
+                                }
+                                Text(appState.isAutoRefreshingIMDb
+                                     ? "Обновление IMDb..."
+                                     : (appState.needsIMDbVerificationForHome ? "Подключить IMDb" : "Обновить сессию IMDb"))
+                            }
                             .font(.system(size: 12.5, weight: .semibold))
                         }
+                        .disabled(appState.isAutoRefreshingIMDb)
                         .buttonStyle(.borderedProminent)
                         .tint(Color(red: 0.90, green: 0.70, blue: 0.08))
                     }

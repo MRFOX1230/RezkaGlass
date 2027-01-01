@@ -201,6 +201,7 @@ public enum HDRezkaHTMLParser {
             ?? parseInfoTableRow(in: html, headerLabel: "Режиссер")
 
         let genres = allMatches(in: html, pattern: #"<span itemprop="genre">(.*?)</span>"#).map(cleanHTML)
+        let genreSlugs = parseGenreSlugs(from: html)
         let cast = allMatches(in: html, pattern: #"itemprop="actor"[^>]*>.*?<span itemprop="name">(.*?)</span>"#).map(cleanHTML)
 
         let kpRating = parseRatingTuple(in: html, classPrefix: "kp")
@@ -290,8 +291,36 @@ public enum HDRezkaHTMLParser {
             bookmarkedFolderIds: checkedFolderIds,
             commentsTotalCount: commentsTotal,
             isPremiumAccountDetected: isPremiumDetected,
-            imdbId: imdbId
+            imdbId: imdbId,
+            genreSlugs: genreSlugs.isEmpty ? nil : genreSlugs
         )
+    }
+
+    /// Извлекает точные URL-slug жанров из ссылок `<a href=".../<category>/<slug>/"><span itemprop="genre">Название</span></a>`.
+    public static func parseGenreSlugs(from html: String) -> [String: String] {
+        let pattern = #"<a[^>]+href="([^"]+)"[^>]*>\s*<span itemprop="genre">(.*?)</span>\s*</a>"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) else {
+            return [:]
+        }
+        let ns = html as NSString
+        let matches = regex.matches(in: html, range: NSRange(location: 0, length: ns.length))
+        let categoryRoots: Set<String> = ["films", "series", "cartoons", "animation", "show"]
+        var result: [String: String] = [:]
+        for m in matches where m.numberOfRanges >= 3 {
+            let href = cleanHTML(ns.substring(with: m.range(at: 1)))
+            let name = cleanHTML(ns.substring(with: m.range(at: 2))).lowercased()
+            guard !name.isEmpty, !href.isEmpty else { continue }
+            let path = (URL(string: href)?.path ?? href)
+            let segments = path.split(separator: "/").map(String.init).filter { !$0.isEmpty }
+            // Ожидаем `/<category>/<genre-slug>/` (2+ сегмента); одиночный `/animation/` — это раздел, не жанр.
+            if segments.count >= 2, categoryRoots.contains(segments[0].lowercased()) {
+                let slug = segments[1].lowercased()
+                if !slug.isEmpty && slug != "best" && slug != "page" {
+                    result[name] = slug
+                }
+            }
+        }
+        return result
     }
 
     // MARK: - Server Watch History (`/continue/` — `b-videosaves__list_item`)

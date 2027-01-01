@@ -722,6 +722,8 @@ public struct MediaDetail: Codable, Hashable, Sendable {
     public let commentsTotalCount: Int
     public let isPremiumAccountDetected: Bool
     public let imdbId: String?
+    /// Точные slug-идентификаторы жанров со страницы HDRezka (ключ: название жанра в нижнем регистре, значение: slug из URL, напр. `"comedy"`).
+    public let genreSlugs: [String: String]?
 
     public init(
         item: MediaItem,
@@ -756,7 +758,8 @@ public struct MediaDetail: Codable, Hashable, Sendable {
         bookmarkedFolderIds: Set<String> = [],
         commentsTotalCount: Int? = nil,
         isPremiumAccountDetected: Bool = false,
-        imdbId: String? = nil
+        imdbId: String? = nil,
+        genreSlugs: [String: String]? = nil
     ) {
         self.item = item
         self.description = description
@@ -791,6 +794,7 @@ public struct MediaDetail: Codable, Hashable, Sendable {
         self.commentsTotalCount = commentsTotalCount ?? reviews.count
         self.isPremiumAccountDetected = isPremiumAccountDetected
         self.imdbId = imdbId
+        self.genreSlugs = genreSlugs
     }
 
     public func nextEpisode(afterSeason season: Int, episode: Int) -> EpisodeInfo? {
@@ -900,18 +904,261 @@ public struct GenreOption: Identifiable, Hashable, Sendable {
     public let slug: String
     public let title: String
 
-    public static let allRussian: [GenreOption] = [
+    public init(slug: String, title: String) {
+        self.slug = slug
+        self.title = title
+    }
+
+    public static let filmGenres: [GenreOption] = [
         GenreOption(slug: "", title: "Все жанры"),
+        GenreOption(slug: "action", title: "Боевики"),
+        GenreOption(slug: "comedy", title: "Комедии"),
+        GenreOption(slug: "drama", title: "Драмы"),
         GenreOption(slug: "fiction", title: "Фантастика"),
+        GenreOption(slug: "fantasy", title: "Фэнтези"),
+        GenreOption(slug: "thriller", title: "Триллеры"),
+        GenreOption(slug: "adventures", title: "Приключения"),
+        GenreOption(slug: "detective", title: "Детективы"),
+        GenreOption(slug: "horror", title: "Ужасы"),
+        GenreOption(slug: "melodrama", title: "Мелодрамы"),
+        GenreOption(slug: "crime", title: "Криминал"),
+        GenreOption(slug: "family", title: "Семейные"),
+        GenreOption(slug: "military", title: "Военные"),
+        GenreOption(slug: "historical", title: "Исторические"),
+        GenreOption(slug: "biographical", title: "Биографические"),
+        GenreOption(slug: "sport", title: "Спортивные"),
+        GenreOption(slug: "western", title: "Вестерны"),
+        GenreOption(slug: "musical", title: "Мюзиклы"),
+        GenreOption(slug: "documentary", title: "Документальные"),
+        GenreOption(slug: "arthouse", title: "Арт-хаус"),
+        GenreOption(slug: "kids", title: "Детские"),
+        GenreOption(slug: "short", title: "Короткометражные"),
+        GenreOption(slug: "cognitive", title: "Познавательные"),
+        GenreOption(slug: "travel", title: "Путешествия"),
+        GenreOption(slug: "standup", title: "Стендап"),
+        GenreOption(slug: "concert", title: "Концерт"),
+        GenreOption(slug: "theatre", title: "Театр"),
+        GenreOption(slug: "erotic", title: "Эротика"),
+        GenreOption(slug: "russian", title: "Русские"),
+        GenreOption(slug: "ukrainian", title: "Украинские"),
+        GenreOption(slug: "foreign", title: "Зарубежные")
+    ]
+
+    public static let seriesGenres: [GenreOption] = [
+        GenreOption(slug: "", title: "Все жанры"),
+        GenreOption(slug: "drama", title: "Драмы"),
+        GenreOption(slug: "comedy", title: "Комедии"),
+        GenreOption(slug: "thriller", title: "Триллеры"),
+        GenreOption(slug: "detective", title: "Детективы"),
+        GenreOption(slug: "crime", title: "Криминал"),
+        GenreOption(slug: "fiction", title: "Фантастика"),
+        GenreOption(slug: "fantasy", title: "Фэнтези"),
+        GenreOption(slug: "action", title: "Боевики"),
+        GenreOption(slug: "adventures", title: "Приключения"),
+        GenreOption(slug: "melodrama", title: "Мелодрамы"),
+        GenreOption(slug: "horror", title: "Ужасы"),
+        GenreOption(slug: "family", title: "Семейные"),
+        GenreOption(slug: "military", title: "Военные"),
+        GenreOption(slug: "historical", title: "Исторические"),
+        GenreOption(slug: "biographical", title: "Биографические"),
+        GenreOption(slug: "sport", title: "Спортивные"),
+        GenreOption(slug: "western", title: "Вестерны"),
+        GenreOption(slug: "documentary", title: "Документальные"),
+        GenreOption(slug: "musical", title: "Музыкальные"),
+        GenreOption(slug: "arthouse", title: "Арт-хаус"),
+        GenreOption(slug: "realtv", title: "Реальное ТВ"),
+        GenreOption(slug: "telecasts", title: "Телепередачи"),
+        GenreOption(slug: "standup", title: "Стендап"),
+        GenreOption(slug: "erotic", title: "Эротика"),
+        GenreOption(slug: "russian", title: "Русские"),
+        GenreOption(slug: "ukrainian", title: "Украинские"),
+        GenreOption(slug: "foreign", title: "Зарубежные")
+    ]
+
+    public static let cartoonGenres: [GenreOption] = [
+        GenreOption(slug: "", title: "Все жанры"),
+        GenreOption(slug: "comedy", title: "Комедии"),
+        GenreOption(slug: "adventures", title: "Приключения"),
+        GenreOption(slug: "fantasy", title: "Фэнтези"),
+        GenreOption(slug: "fiction", title: "Фантастика"),
+        GenreOption(slug: "family", title: "Семейные"),
+        GenreOption(slug: "kids", title: "Детские"),
+        GenreOption(slug: "fairytale", title: "Сказки"),
         GenreOption(slug: "action", title: "Боевики"),
         GenreOption(slug: "drama", title: "Драмы"),
+        GenreOption(slug: "melodrama", title: "Мелодрамы"),
+        GenreOption(slug: "detective", title: "Детективы"),
         GenreOption(slug: "thriller", title: "Триллеры"),
+        GenreOption(slug: "horror", title: "Ужасы"),
+        GenreOption(slug: "crime", title: "Криминал"),
+        GenreOption(slug: "musical", title: "Мюзиклы"),
+        GenreOption(slug: "sport", title: "Спортивные"),
+        GenreOption(slug: "historical", title: "Исторические"),
+        GenreOption(slug: "biographical", title: "Биографические"),
+        GenreOption(slug: "military", title: "Военные"),
+        GenreOption(slug: "western", title: "Вестерны"),
+        GenreOption(slug: "documentary", title: "Документальные"),
+        GenreOption(slug: "cognitive", title: "Познавательные"),
+        GenreOption(slug: "arthouse", title: "Арт-хаус"),
+        GenreOption(slug: "anime", title: "Аниме"),
+        GenreOption(slug: "adult", title: "Для взрослых"),
+        GenreOption(slug: "erotic", title: "Эротика"),
+        GenreOption(slug: "multseries", title: "Мультсериалы"),
+        GenreOption(slug: "full-length", title: "Полнометражные"),
+        GenreOption(slug: "short", title: "Короткометражные"),
+        GenreOption(slug: "soyzmyltfilm", title: "Советские"),
+        GenreOption(slug: "russian", title: "Русские"),
+        GenreOption(slug: "ukrainian", title: "Украинские"),
+        GenreOption(slug: "foreign", title: "Зарубежные")
+    ]
+
+    public static let animeGenres: [GenreOption] = [
+        GenreOption(slug: "", title: "Все жанры"),
         GenreOption(slug: "comedy", title: "Комедии"),
         GenreOption(slug: "fantasy", title: "Фэнтези"),
         GenreOption(slug: "adventures", title: "Приключения"),
+        GenreOption(slug: "action", title: "Боевики"),
+        GenreOption(slug: "romance", title: "Романтические"),
+        GenreOption(slug: "drama", title: "Драмы"),
+        GenreOption(slug: "fiction", title: "Фантастика"),
+        GenreOption(slug: "everyday", title: "Повседневность"),
+        GenreOption(slug: "school", title: "Школа"),
+        GenreOption(slug: "shounen", title: "Сёнэн"),
+        GenreOption(slug: "shoujo", title: "Сёдзё"),
+        GenreOption(slug: "ecchi", title: "Этти"),
+        GenreOption(slug: "mystery", title: "Мистические"),
+        GenreOption(slug: "thriller", title: "Триллеры"),
         GenreOption(slug: "detective", title: "Детективы"),
-        GenreOption(slug: "horror", title: "Ужасы")
+        GenreOption(slug: "horror", title: "Ужасы"),
+        GenreOption(slug: "fighting", title: "Боевые искусства"),
+        GenreOption(slug: "samurai", title: "Самурайский боевик"),
+        GenreOption(slug: "mecha", title: "Меха"),
+        GenreOption(slug: "mahoushoujo", title: "Махо-сёдзё"),
+        GenreOption(slug: "parody", title: "Пародия"),
+        GenreOption(slug: "sport", title: "Спортивные"),
+        GenreOption(slug: "historical", title: "Исторические"),
+        GenreOption(slug: "military", title: "Военные"),
+        GenreOption(slug: "musical", title: "Музыкальные"),
+        GenreOption(slug: "fairytale", title: "Сказки"),
+        GenreOption(slug: "kids", title: "Детские"),
+        GenreOption(slug: "kodomo", title: "Кодомо"),
+        GenreOption(slug: "educational", title: "Образовательные"),
+        GenreOption(slug: "shoujoai", title: "Сёдзё-ай"),
+        GenreOption(slug: "shounenai", title: "Сёнэн-ай"),
+        GenreOption(slug: "erotic", title: "Эротика")
     ]
+
+    public static let allRussian: [GenreOption] = {
+        var result: [GenreOption] = []
+        var seen = Set<String>()
+        for list in [filmGenres, animeGenres, seriesGenres, cartoonGenres] {
+            for opt in list where seen.insert(opt.slug).inserted {
+                result.append(opt)
+            }
+        }
+        return result
+    }()
+
+    /// Возвращает точный список жанров HDRezka для выбранной категории (или объединённый для «Главной»).
+    public static func options(for contentType: ContentType?) -> [GenreOption] {
+        switch contentType {
+        case .movie: return filmGenres
+        case .series: return seriesGenres
+        case .cartoon: return cartoonGenres
+        case .anime: return animeGenres
+        case nil: return allRussian
+        }
+    }
+
+    /// Преобразует русское название жанра со страницы тайтла в точный URL-slug каталога HDRezka.
+    public static func resolveSlug(forRussianTitle title: String, contentType: ContentType? = nil) -> String? {
+        let normalized = title
+            .lowercased()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "ё", with: "е")
+
+        switch normalized {
+        case "комедия", "комедии": return "comedy"
+        case "фантастика": return "fiction"
+        case "боевик", "боевики": return "action"
+        case "драма", "драмы": return "drama"
+        case "триллер", "триллеры": return "thriller"
+        case "фэнтези": return "fantasy"
+        case "приключения", "приключение": return "adventures"
+        case "детектив", "детективы": return "detective"
+        case "ужасы", "ужас": return "horror"
+        case "мелодрама", "мелодрамы":
+            return contentType == .anime ? "romance" : "melodrama"
+        case "романтика", "романтический", "романтические":
+            return contentType == .anime ? "romance" : "melodrama"
+        case "повседневность": return "everyday"
+        case "школа": return "school"
+        case "боевые искусства": return "fighting"
+        case "сенэн", "сенен": return "shounen"
+        case "седзе": return "shoujo"
+        case "седзе-ай": return "shoujoai"
+        case "сенэн-ай", "сенен-ай": return "shounenai"
+        case "этти": return "ecchi"
+        case "меха": return "mecha"
+        case "мистика", "мистический", "мистические": return "mystery"
+        case "исторический", "исторические", "история": return "historical"
+        case "биография", "биографический", "биографические": return "biographical"
+        case "криминал", "криминальный", "криминальные": return "crime"
+        case "семейный", "семейные": return "family"
+        case "спорт", "спортивный", "спортивные": return "sport"
+        case "военный", "военные": return "military"
+        case "мюзикл", "мюзиклы", "музыкальный", "музыкальные", "музыка": return "musical"
+        case "вестерн", "вестерны": return "western"
+        case "документальный", "документальные": return "documentary"
+        case "короткометражка", "короткометражки", "короткометражный", "короткометражные": return "short"
+        case "полнометражный", "полнометражные": return "full-length"
+        case "мультсериал", "мультсериалы": return "multseries"
+        case "познавательный", "познавательные": return "cognitive"
+        case "арт-хаус", "артхаус": return "arthouse"
+        case "эротика", "эротический", "эротические": return "erotic"
+        case "детский", "детские": return "kids"
+        case "сказка", "сказки": return "fairytale"
+        case "для взрослых": return "adult"
+        case "самурайский боевик", "самураи": return "samurai"
+        case "пародия", "пародии": return "parody"
+        case "махо-седзе": return "mahoushoujo"
+        case "кодомо": return "kodomo"
+        case "зарубежный", "зарубежные": return "foreign"
+        case "русский", "русские": return "russian"
+        case "советский", "советские": return "soyzmyltfilm"
+        case "украинский", "украинские": return "ukrainian"
+        case "образовательный", "образовательные": return "educational"
+        case "путешествия": return "travel"
+        case "театр": return "theatre"
+        case "концерт", "концерты": return "concert"
+        case "стендап": return "standup"
+        case "реальное тв": return "realtv"
+        case "телепередачи": return "telecasts"
+        default:
+            return nil
+        }
+    }
+
+    public static func displayTitle(forSlug slug: String, contentType: ContentType? = nil) -> String? {
+        if let match = options(for: contentType).first(where: { $0.slug == slug }) {
+            return match.title
+        }
+        return allRussian.first(where: { $0.slug == slug })?.title
+    }
+
+    /// Если пользователь выбрал на «Главной» (`contentType == nil`) специфический жанр,
+    /// который на HDRezka существует только в одной категории (напр. `ecchi` → Аниме, `realtv` → Сериалы),
+    /// автоматически подсказывает нужную категорию, чтобы не получить 404.
+    public static func inferredContentType(forSlug slug: String) -> ContentType? {
+        guard !slug.isEmpty else { return nil }
+        let matches: [ContentType] = [
+            filmGenres.contains(where: { $0.slug == slug }) ? .movie : nil,
+            seriesGenres.contains(where: { $0.slug == slug }) ? .series : nil,
+            cartoonGenres.contains(where: { $0.slug == slug }) ? .cartoon : nil,
+            animeGenres.contains(where: { $0.slug == slug }) ? .anime : nil
+        ].compactMap { $0 }
+        return matches.count == 1 ? matches[0] : nil
+    }
 }
 
 public struct CollectionItem: Identifiable, Hashable, Codable, Sendable {

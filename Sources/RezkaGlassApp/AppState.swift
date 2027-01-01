@@ -49,6 +49,7 @@ public final class AppState: ObservableObject {
     @Published public var searchSuggestions: [MediaItem] = []
     @Published public var searchHistory: [String] = []
     @Published public var filter: CatalogFilter = CatalogFilter()
+    @Published public var activeGenreDisplayTitle: String? = nil
 
     // Каталог, папки закладок и бесконечная пагинация
     @Published public var catalogItems: [MediaItem] = []
@@ -150,6 +151,7 @@ public final class AppState: ObservableObject {
     @Published public var imdbVerificationURL: URL?
     @Published public var showIMDbAuthSheet: Bool = false
     @Published public var needsIMDbVerificationForHome: Bool = false
+    @Published public var isAutoRefreshingIMDb: Bool = false
     @Published public var activeRecommendationBadge: String = "IMDb"
 
     // Персональные рекомендации на Главной (всегда 20 штук + резерв для мгновенной замены при лайке/дизлайке)
@@ -2049,7 +2051,14 @@ public final class AppState: ObservableObject {
 
             // 2. Пробуем IMDb «More like this» (для фильмов, сериалов, мультфильмов и аниме)
             if let imdbId = resolvedImdbId, !imdbId.isEmpty {
-                let result = await imdbRecommendationsService.fetchRecommendations(imdbId: imdbId)
+                var result = await imdbRecommendationsService.fetchRecommendations(imdbId: imdbId)
+                if case .requiresVerification(let challengeURL) = result {
+                    let solved = await self.tryAutoRefreshIMDbSession(for: challengeURL)
+                    if solved, !Task.isCancelled, self.imdbRecsToken == token {
+                        result = await imdbRecommendationsService.fetchRecommendations(imdbId: imdbId)
+                    }
+                }
+                guard !Task.isCancelled, self.imdbRecsToken == token else { return }
                 switch result {
                 case .loaded(let items) where !items.isEmpty:
                     self.imdbRecommendationsCache[cacheKey] = items
@@ -2088,8 +2097,46 @@ public final class AppState: ObservableObject {
         }
     }
 
+    /// Автоматически проходит AWS WAF JS-проверку IMDb в скрытом `WKWebView` без участия пользователя.
+    private func tryAutoRefreshIMDbSession(for challengeURL: URL, force: Bool = false) async -> Bool {
+        isAutoRefreshingIMDb = true
+        defer { isAutoRefreshingIMDb = false }
+
+        let outcome = await SilentIMDbWAFSolver.shared.solveIfNeeded(targetURL: challengeURL, force: force)
+        switch outcome {
+        case .solved(let session):
+            await imdbRecommendationsService.saveIMDbSession(
+                cookieHeader: session.cookieHeader,
+                userAgent: session.userAgent
+            )
+            self.imdbVerificationURL = nil
+            self.needsIMDbVerificationForHome = false
+            return true
+        case .captchaRequired, .failed:
+            return false
+        }
+    }
+
     public func presentIMDbVerification() {
-        showIMDbAuthSheet = true
+        let targetURL = imdbVerificationURL ?? URL(string: "https://www.imdb.com/")!
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let solved = await self.tryAutoRefreshIMDbSession(for: targetURL, force: true)
+            if solved {
+                if let detail = self.activeDetail {
+                    if let imdbId = detail.imdbId {
+                        self.imdbRecommendationsCache.removeValue(forKey: imdbId)
+                    }
+                    self.imdbRecommendationsCache.removeValue(forKey: "title:\(detail.item.id)")
+                    self.loadIMDbRecommendations(for: detail)
+                }
+                self.refreshPersonalizedRecommendations(force: true)
+                self.statusBanner = "Сессия IMDb обновлена автоматически"
+            } else {
+                // Если IMDb запросил ручную CAPTCHA — открываем встроенное окно (которое само закроется после прохождения)
+                self.showIMDbAuthSheet = true
+            }
+        }
     }
 
     public func handleCapturedIMDbSession(cookieHeader: String, userAgent: String?, closeSheet: Bool) {
@@ -2242,6 +2289,7 @@ public final class AppState: ObservableObject {
             let ttlSeconds: TimeInterval = 14 * 24 * 3600
             var imdbNeedsVerificationURL: URL? = nil
             var imdbLoadedAny = false
+            var didAttemptSilentIMDbSolve = false
 
             // Рекомендательная система работает полностью на IMDb + AniList (0 запросов к HDRezka!):
             // 1) IMDb («More like this» + публичный поиск imdbId на v3.sg.media-imdb.com),
@@ -2275,12 +2323,20 @@ public final class AppState: ObservableObject {
                         )
                     }
                     if let imdbId = resolvedImdbId, !imdbId.isEmpty {
-                        switch await imdbService.fetchRecommendations(imdbId: imdbId) {
+                        var fetchResult = await imdbService.fetchRecommendations(imdbId: imdbId)
+                        if case .requiresVerification(let challengeURL) = fetchResult, !didAttemptSilentIMDbSolve {
+                            didAttemptSilentIMDbSolve = true
+                            let solved = await self?.tryAutoRefreshIMDbSession(for: challengeURL) ?? false
+                            if solved && !Task.isCancelled {
+                                fetchResult = await imdbService.fetchRecommendations(imdbId: imdbId)
+                            }
+                        }
+                        switch fetchResult {
                         case .loaded(let items) where !items.isEmpty:
                             imdbRecs = items
                             imdbLoadedAny = true
                         case .requiresVerification(let challengeURL):
-                            // Останавливаем дальнейшие запросы к www.imdb.com в этом цикле и показываем кнопку «Подключить IMDb»
+                            // Если даже авто-обновление не помогло (например, ручная CAPTCHA) — показываем кнопку «Подключить IMDb»
                             imdbNeedsVerificationURL = challengeURL
                         default:
                             break
@@ -3329,6 +3385,50 @@ public final class AppState: ObservableObject {
         catalogLoadTask = Task { [weak self] in
             await self?.refreshCatalog(force: force)
         }
+    }
+
+    /// Переходит из карточки тайтла в каталог той же категории (`Аниме`, `Фильмы`, `Сериалы`, `Мультфильмы`)
+    /// с автоматическим фильтром по выбранному жанру (например, «Аниме» → «Комедия»).
+    public func openCatalogByGenre(genreTitle: String, genreSlug: String?, contentType: ContentType) {
+        let trimmed = genreTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased().replacingOccurrences(of: "ё", with: "е")
+
+        // Если тег совпадает с названием самой категории (например, «Аниме» или «Мультфильмы»),
+        // открываем соответствующий раздел без лишнего подпути жанра.
+        let categoryTagTarget: ContentType? = {
+            switch lower {
+            case "аниме": return .anime
+            case "мультфильм", "мультфильмы": return .cartoon
+            case "фильм", "фильмы": return .movie
+            case "сериал", "сериалы": return .series
+            default: return nil
+            }
+        }()
+
+        let targetType = categoryTagTarget ?? contentType
+        let resolvedSlug: String? = {
+            if categoryTagTarget != nil { return nil }
+            if let htmlSlug = genreSlug?.trimmingCharacters(in: .whitespacesAndNewlines), !htmlSlug.isEmpty {
+                return htmlSlug
+            }
+            return GenreOption.resolveSlug(forRussianTitle: trimmed, contentType: targetType)
+        }()
+
+        searchDebounceTask?.cancel()
+        if !searchQuery.isEmpty {
+            searchQuery = ""
+            searchSuggestions = []
+        }
+
+        selectedSection = .home
+        filter.contentType = targetType
+        filter.genre = resolvedSlug
+        filter.year = nil
+        filter.page = 1
+        activeGenreDisplayTitle = resolvedSlug != nil ? trimmed : nil
+
+        tabManager.showCatalogHome()
+        switchCatalogPage(force: false)
     }
 
     public func refreshCatalog(force: Bool = true) async {

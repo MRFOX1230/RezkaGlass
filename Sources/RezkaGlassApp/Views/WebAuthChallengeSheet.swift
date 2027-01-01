@@ -13,6 +13,8 @@ struct WebAuthChallengeSheet: View {
     let mirrorHost: String
     let modeTitle: String
     let startAtLogin: Bool
+    var showLoginHelperButton: Bool = true
+    var autoCloseOnIMDbReady: Bool = false
     let onSessionCaptured: (_ cookieHeader: String, _ userAgent: String?, _ resolvedMirrorURL: URL?, _ closeSheet: Bool) -> Void
     let onCancel: () -> Void
 
@@ -24,6 +26,7 @@ struct WebAuthChallengeSheet: View {
     @LocalState private var capturedCookiesCount: Int = 0
     @LocalState private var isSignedInDetected: Bool = false
     @LocalState private var isExtracting: Bool = false
+    @LocalState private var didAutoClose: Bool = false
     @LocalState private var webViewRef: WKWebView?
 
     var body: some View {
@@ -47,11 +50,13 @@ struct WebAuthChallengeSheet: View {
 
                     Spacer()
 
-                    Button("Открыть форму входа") {
-                        triggerInPageLoginModal()
+                    if showLoginHelperButton {
+                        Button("Открыть форму входа") {
+                            triggerInPageLoginModal()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.regular)
 
                     Button("Отмена", action: onCancel)
                         .buttonStyle(.bordered)
@@ -211,8 +216,18 @@ struct WebAuthChallengeSheet: View {
             return URL(string: "https://\(activeHost)")
         }()
 
-        webView.evaluateJavaScript("navigator.userAgent") { uaResult, _ in
-            let userAgent = uaResult as? String
+        let jsInspect = """
+        (function() {
+            return {
+                ua: navigator.userAgent || '',
+                hasNextData: !!document.getElementById('__NEXT_DATA__')
+            };
+        })();
+        """
+        webView.evaluateJavaScript(jsInspect) { jsResult, _ in
+            let info = jsResult as? [String: Any]
+            let userAgent = (info?["ua"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let hasNextData = (info?["hasNextData"] as? Bool) ?? false
             store.getAllCookies { cookies in
                 let relevant = cookies.filter { cookie in
                     let domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
@@ -251,12 +266,17 @@ struct WebAuthChallengeSheet: View {
                     .joined(separator: "; ")
 
                 let hasLogin = byName["dle_user_id"] != nil || byName["dle_password"] != nil
+                let shouldAutoCloseIMDb = self.autoCloseOnIMDbReady && !closeAfter && hasNextData && !cookieHeader.isEmpty
 
                 DispatchQueue.main.async {
                     self.capturedCookiesCount = orderedNames.count
-                    self.isSignedInDetected = hasLogin
+                    self.isSignedInDetected = hasLogin || shouldAutoCloseIMDb
                     if closeAfter {
                         self.isExtracting = false
+                        self.didAutoClose = true
+                        self.onSessionCaptured(cookieHeader, userAgent, redirectedMirrorURL, true)
+                    } else if shouldAutoCloseIMDb && !self.didAutoClose {
+                        self.didAutoClose = true
                         self.onSessionCaptured(cookieHeader, userAgent, redirectedMirrorURL, true)
                     } else if !cookieHeader.isEmpty {
                         // Тихо обновляем Keychain, не закрывая окно, чтобы сессия никогда не терялась

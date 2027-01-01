@@ -624,21 +624,19 @@ struct TitleDetailPlayerView: View {
 
                             let genreRow = HStack(spacing: 8) {
                                 ForEach(detail.item.genres, id: \.self) { genre in
-                                    Text(genre)
-                                        .font(.system(size: 13.5, weight: .medium))
-                                        .foregroundStyle(palette.primaryText)
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 5)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                .fill(palette.isDark ? Color.white.opacity(0.11) : Color.white.opacity(0.84))
+                                    let resolvedSlug = detail.genreSlugs?[genre.lowercased()]
+                                        ?? GenreOption.resolveSlug(forRussianTitle: genre, contentType: detail.item.contentType)
+                                    GenrePillButton(
+                                        title: genre,
+                                        categoryTitle: detail.item.contentType.displayName,
+                                        palette: palette
+                                    ) {
+                                        appState.openCatalogByGenre(
+                                            genreTitle: genre,
+                                            genreSlug: resolvedSlug,
+                                            contentType: detail.item.contentType
                                         )
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                .strokeBorder(palette.border, lineWidth: 0.6)
-                                        )
+                                    }
                                 }
                             }
                             if detail.item.genres.count <= 5 {
@@ -1914,6 +1912,58 @@ private struct UnwatchedVideoPreviewOverlay: View {
                 hasStartedForCurrentStream = true
             }
         }
+    }
+}
+
+/// Интерактивная кнопка жанра на странице тайтла: клик открывает каталог той же категории с фильтром по этому жанру.
+private struct GenrePillButton: View {
+    let title: String
+    let categoryTitle: String
+    let palette: ThemePalette
+    let action: () -> Void
+
+    @LocalState private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(isHovering ? palette.accent : palette.primaryText)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(
+                            isHovering
+                                ? palette.accent.opacity(palette.isDark ? 0.22 : 0.14)
+                                : (palette.isDark ? Color.white.opacity(0.11) : Color.white.opacity(0.84))
+                        )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(isHovering ? palette.accent.opacity(0.65) : palette.border, lineWidth: isHovering ? 0.9 : 0.6)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            guard hovering != isHovering else { return }
+            isHovering = hovering
+            if hovering {
+                NSCursor.pointingHand.push()
+            } else {
+                NSCursor.pop()
+            }
+        }
+        .onDisappear {
+            if isHovering {
+                isHovering = false
+                NSCursor.pop()
+            }
+        }
+        .help("Показать \(categoryTitle) в жанре «\(title)»")
     }
 }
 
