@@ -28,6 +28,25 @@ struct EnhancementRackPopover: View {
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(.white.opacity(0.48))
 
+                    if player.isUpscalerBypassedForHighRes && player.activePreset != .off {
+                        HStack(spacing: 6) {
+                            Image(systemName: "sparkles.tv")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.cyan)
+                            Text("Автоотключение для ≥1440p (2K/4K): выбранный пресет вернётся на 1080p и ниже")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.white.opacity(0.78))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(Color.cyan.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(Color.cyan.opacity(0.28), lineWidth: 0.7)
+                        )
+                    }
+
                     ForEach(UpscalePreset.allCases) { preset in
                         let selected = player.activePreset == preset
                         Button {

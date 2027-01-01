@@ -152,7 +152,7 @@ private struct WindowFullscreenBridge: NSViewRepresentable {
     }
 }
 
-/// Верхняя плашка полноэкранного плеера (постер + название + выход из Fullscreen).
+/// Верхняя плашка полноэкранного плеера (постер + название).
 /// Вынесена в отдельное представление с `@ObservedObject var hud`, чтобы синхронно с нижним доком
 /// появляться и скрываться, не перерисовывая `MPVMetalHostView`.
 private struct FullscreenTopBarView: View {
@@ -209,21 +209,6 @@ private struct FullscreenTopBarView: View {
                             .liquidGlass(cornerRadius: 13, material: .hudWindow, tintOpacity: 0.12, forceDarkCinema: true)
                         }
                         Spacer()
-                        Button {
-                            appState.exitPlayerFullscreen()
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "arrow.down.right.and.arrow.up.left")
-                                Text("Выйти из полного экрана (Esc)")
-                                    .font(.system(size: 13, weight: .semibold))
-                            }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .liquidGlass(cornerRadius: 12, material: .hudWindow, tintOpacity: 0.14, forceDarkCinema: true)
-                            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
                     }
                     .padding(.horizontal, 22)
                     .padding(.top, 20)

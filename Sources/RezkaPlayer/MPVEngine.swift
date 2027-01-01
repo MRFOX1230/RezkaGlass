@@ -98,7 +98,13 @@ public final class MPVEngine: ObservableObject {
     @Published public private(set) var activeSubtitleURL: URL?
     private var pendingSubtitles: [SubtitleTrack] = []
     @Published public private(set) var activePreset: UpscalePreset = .simple2x
+    @Published public private(set) var isUpscalerBypassedForHighRes: Bool = false
     @Published public private(set) var activeInterpolation: InterpolationMode = .off
+
+    /// Реально активный в libmpv пресет апскейла (`.off`, если видео >= 1440p / 2K / 4K).
+    public var effectivePreset: UpscalePreset {
+        isUpscalerBypassedForHighRes ? .off : activePreset
+    }
     @Published public private(set) var videoSharpness: Double = 0.0
     @Published public private(set) var videoSaturation: Double = 0.0
     @Published public private(set) var telemetry: PlayerTelemetry = PlayerTelemetry()
@@ -229,6 +235,13 @@ public final class MPVEngine: ObservableObject {
         func resetTimePos(_ val: Double) {
             lock.lock()
             lastDispatchedTime = val
+            lock.unlock()
+        }
+
+        func resetVideoDimensions() {
+            lock.lock()
+            pendingVideoWidth = nil
+            pendingVideoHeight = nil
             lock.unlock()
         }
 
@@ -788,6 +801,14 @@ public final class MPVEngine: ObservableObject {
         self.currentStreamHeaders = hdrs
         self.telemetry.activeCDNHost = url.host ?? "—"
         self.telemetry.videoBitrateMbps = 0
+        self.telemetry.videoResolution = "—"
+        self.lastVideoWidth = 0
+        self.lastVideoHeight = 0
+        self.throttleState.resetVideoDimensions()
+        if self.isUpscalerBypassedForHighRes {
+            self.isUpscalerBypassedForHighRes = false
+            self.applyEffectiveEnhancementToMPV()
+        }
         self.lastStreamError = nil
         self.lastFailureEvent = nil
         self.currentTime = startTime
@@ -926,6 +947,14 @@ public final class MPVEngine: ObservableObject {
             duration = preserveDuration
         }
         throttleState.resetTimePos(currentTime)
+        throttleState.resetVideoDimensions()
+        lastVideoWidth = 0
+        lastVideoHeight = 0
+        telemetry.videoResolution = "—"
+        if isUpscalerBypassedForHighRes {
+            isUpscalerBypassedForHighRes = false
+            applyEffectiveEnhancementToMPV()
+        }
         activeGLLayer?.isAsynchronous = false
         activeGLLayer?.setDisplayLinkPlaying(false)
         activeGLLayer?.setBlankFrame(true)
@@ -1042,12 +1071,24 @@ public final class MPVEngine: ObservableObject {
     public func applyEnhancement(preset: UpscalePreset, interpolation: InterpolationMode) {
         activePreset = preset
         activeInterpolation = interpolation
+        applyEffectiveEnhancementToMPV()
+    }
 
-        let shaderDir = pipeline.directive(for: preset)
-        let interpDir = pipeline.interpolationDirective(for: interpolation)
+    private func applyEffectiveEnhancementToMPV() {
+        let shouldBypass = VideoEnhancementPipeline.shouldBypassUpscaler(
+            videoWidth: lastVideoWidth,
+            videoHeight: lastVideoHeight
+        )
+        if isUpscalerBypassedForHighRes != shouldBypass {
+            isUpscalerBypassedForHighRes = shouldBypass
+        }
 
-        telemetry.activePreset = preset
-        telemetry.interpolation = interpolation
+        let appliedPreset = shouldBypass ? .off : activePreset
+        let shaderDir = pipeline.directive(for: appliedPreset)
+        let interpDir = pipeline.interpolationDirective(for: activeInterpolation)
+
+        telemetry.activePreset = appliedPreset
+        telemetry.interpolation = activeInterpolation
         telemetry.estimatedGPULoadPercent = min(100, shaderDir.estimatedGPULoadPercent + interpDir.additionalGPULoadPercent)
 
         guard mpv != nil else { return }
@@ -1076,7 +1117,30 @@ public final class MPVEngine: ObservableObject {
         syncLayerDisplayLinkState()
         syncLayerTiming()
 
-        log("Применён пресет видео: \(preset.shortName) (GLSL: \(shaderDir.glslShaders.count), scale: \(shaderDir.scale)), генерация кадров: \(interpolation.displayName)")
+        if shouldBypass && activePreset != .off {
+            log("Апскейлер «\(activePreset.shortName)» автоотключён для \(lastVideoWidth)×\(lastVideoHeight) (≥1440p), генерация кадров: \(activeInterpolation.displayName)")
+        } else {
+            log("Применён пресет видео: \(appliedPreset.shortName) (GLSL: \(shaderDir.glslShaders.count), scale: \(shaderDir.scale)), генерация кадров: \(activeInterpolation.displayName)")
+        }
+    }
+
+    private func handleVideoDimensionUpdate(width: Int64? = nil, height: Int64? = nil) {
+        if let width { lastVideoWidth = width }
+        if let height { lastVideoHeight = height }
+        if lastVideoWidth > 0 && lastVideoHeight > 0 {
+            let res = "\(lastVideoWidth)×\(lastVideoHeight)"
+            if telemetry.videoResolution != res {
+                telemetry.videoResolution = res
+            }
+        }
+        let shouldBypass = VideoEnhancementPipeline.shouldBypassUpscaler(
+            videoWidth: lastVideoWidth,
+            videoHeight: lastVideoHeight
+        )
+        if shouldBypass != isUpscalerBypassedForHighRes {
+            isUpscalerBypassedForHighRes = shouldBypass
+            applyEffectiveEnhancementToMPV()
+        }
     }
 
     public func setVideoSharpness(_ value: Double) {
@@ -1312,8 +1376,14 @@ public final class MPVEngine: ObservableObject {
                 throttleState.recordTelemetry(droppedFrames: Int(val))
             case .videoWidth:
                 throttleState.recordTelemetry(videoWidth: val)
+                Task { @MainActor [weak self] in
+                    self?.handleVideoDimensionUpdate(width: val)
+                }
             case .videoHeight:
                 throttleState.recordTelemetry(videoHeight: val)
+                Task { @MainActor [weak self] in
+                    self?.handleVideoDimensionUpdate(height: val)
+                }
             default:
                 break
             }
@@ -1388,10 +1458,11 @@ public final class MPVEngine: ObservableObject {
             if let decision = governor.evaluate(
                 droppedFramesTotal: telemetry.droppedFrames,
                 thermalState: thermal,
-                currentPreset: activePreset,
+                currentPreset: effectivePreset,
                 currentInterpolation: activeInterpolation
             ) {
-                applyEnhancement(preset: decision.newPreset, interpolation: decision.newInterpolation)
+                let nextRequestedPreset = isUpscalerBypassedForHighRes ? activePreset : decision.newPreset
+                applyEnhancement(preset: nextRequestedPreset, interpolation: decision.newInterpolation)
                 showGovernorToast(decision.reason)
             }
         } else if changed && next != telemetry {

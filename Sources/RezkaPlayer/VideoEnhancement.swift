@@ -29,6 +29,24 @@ public struct VideoEnhancementPipeline: Sendable {
         return cwdURL
     }
 
+    public static let highResUpscalerBypassMinHeight: Int64 = 1440
+    public static let highResUpscalerBypassMinWidth: Int64 = 2560
+
+    /// Возвращает `true`, если разрешение исходного видео >= 1440p (2K / QHD / 4K / UHD),
+    /// включая широкоформатное кино (например, 2560×1066 или 3840×1600).
+    public static func shouldBypassUpscaler(videoWidth: Int64, videoHeight: Int64) -> Bool {
+        videoHeight >= highResUpscalerBypassMinHeight || videoWidth >= highResUpscalerBypassMinWidth
+    }
+
+    /// Эффективный пресет апскейла с учётом автоматического отключения на видео >= 1440p.
+    public static func effectivePreset(
+        requested: UpscalePreset,
+        videoWidth: Int64,
+        videoHeight: Int64
+    ) -> UpscalePreset {
+        shouldBypassUpscaler(videoWidth: videoWidth, videoHeight: videoHeight) ? .off : requested
+    }
+
     public struct MPVShaderDirective: Sendable, Equatable {
         public let scale: String
         public let cscale: String

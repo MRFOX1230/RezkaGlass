@@ -315,4 +315,24 @@ struct MPVRenderAndShaderTests {
             #expect(shaderErrors.isEmpty, "Preset \(preset.rawValue) must compile all GLSL shaders without errors")
         }
     }
+
+    @Test("Upscaler automatically bypasses for 1440p (2K) and higher resolutions")
+    func upscalerBypassForHighRes() {
+        // <= 1080p: апскейлер активен
+        #expect(!VideoEnhancementPipeline.shouldBypassUpscaler(videoWidth: 0, videoHeight: 0))
+        #expect(!VideoEnhancementPipeline.shouldBypassUpscaler(videoWidth: 640, videoHeight: 360))
+        #expect(!VideoEnhancementPipeline.shouldBypassUpscaler(videoWidth: 1280, videoHeight: 720))
+        #expect(!VideoEnhancementPipeline.shouldBypassUpscaler(videoWidth: 1920, videoHeight: 1080))
+        #expect(!VideoEnhancementPipeline.shouldBypassUpscaler(videoWidth: 1920, videoHeight: 800))
+        #expect(VideoEnhancementPipeline.effectivePreset(requested: .simple2x, videoWidth: 1920, videoHeight: 1080) == .simple2x)
+
+        // >= 1440p (2K / QHD / 4K / UHD, включая широкоформатное кино 2.39:1): апскейлер отключён
+        #expect(VideoEnhancementPipeline.shouldBypassUpscaler(videoWidth: 1920, videoHeight: 1440))
+        #expect(VideoEnhancementPipeline.shouldBypassUpscaler(videoWidth: 2560, videoHeight: 1440))
+        #expect(VideoEnhancementPipeline.shouldBypassUpscaler(videoWidth: 2560, videoHeight: 1066))
+        #expect(VideoEnhancementPipeline.shouldBypassUpscaler(videoWidth: 3840, videoHeight: 2160))
+        #expect(VideoEnhancementPipeline.shouldBypassUpscaler(videoWidth: 3840, videoHeight: 1600))
+        #expect(VideoEnhancementPipeline.effectivePreset(requested: .fsrcnnx16, videoWidth: 2560, videoHeight: 1440) == .off)
+        #expect(VideoEnhancementPipeline.effectivePreset(requested: .anime4kModeAHQ, videoWidth: 3840, videoHeight: 1600) == .off)
+    }
 }

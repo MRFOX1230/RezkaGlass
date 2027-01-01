@@ -225,7 +225,7 @@ struct PlayerOverlayView: View {
 
     private var compactEnhancementText: String {
         let presetPart: String = {
-            switch player.activePreset {
+            switch player.effectivePreset {
             case .off: return player.activeInterpolation == .off ? "Видео" : ""
             case .ssimSuperRes: return "SSIM"
             case .simple2x: return "FSR 8"
@@ -575,7 +575,7 @@ struct PlayerOverlayView: View {
                         roomyDockPill(
                             icon: "wand.and.stars",
                             text: compactEnhancementText,
-                            highlight: player.activeInterpolation != .off || player.activePreset != .off
+                            highlight: player.activeInterpolation != .off || player.effectivePreset != .off
                         )
                     }
                     .buttonStyle(.plain)
@@ -1037,7 +1037,12 @@ struct PlayerOverlayView: View {
             statRow("Кадры/с", String(format: "%.1f → %.1f", player.telemetry.fps, player.telemetry.estimatedOutputFPS))
             statRow("Пропущено", "\(player.telemetry.droppedFrames)")
             statRow("Буфер", String(format: "%.1f с", player.telemetry.cacheDurationSeconds))
-            statRow("Апскейл", player.telemetry.activePreset.shortName)
+            statRow(
+                "Апскейл",
+                player.isUpscalerBypassedForHighRes && player.activePreset != .off
+                    ? "Выкл (≥1440p)"
+                    : player.telemetry.activePreset.shortName
+            )
             statRow("Интерполяция", player.telemetry.interpolation.displayName)
             statRow("GPU / Нагрев", "~\(player.telemetry.estimatedGPULoadPercent)% · \(player.telemetry.thermalState)")
         }
