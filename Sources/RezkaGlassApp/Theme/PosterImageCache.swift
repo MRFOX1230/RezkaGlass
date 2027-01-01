@@ -293,24 +293,25 @@ public struct CachedPosterView: View, Equatable {
             return url.flatMap { PosterImageCache.shared.cachedImage(for: $0) }
         }()
 
-        Group {
-            if let resolvedImage {
-                Image(nsImage: resolvedImage)
-                    .resizable()
-                    .interpolation(.medium)
-                    .scaledToFill()
-            } else {
-                Color.gray.opacity(0.14)
-                    .onAppear {
-                        triggerLoadIfNeeded()
-                    }
-                    .onDisappear {
-                        loadTask?.cancel()
-                        loadTask = nil
-                    }
+        Color.clear
+            .overlay {
+                if let resolvedImage {
+                    Image(nsImage: resolvedImage)
+                        .resizable()
+                        .interpolation(.medium)
+                        .scaledToFill()
+                } else {
+                    Color.gray.opacity(0.14)
+                        .onAppear {
+                            triggerLoadIfNeeded()
+                        }
+                        .onDisappear {
+                            loadTask?.cancel()
+                            loadTask = nil
+                        }
+                }
             }
-        }
-        .modifier(OptionalCornerClip(cornerRadius: cornerRadius))
+            .modifier(OptionalCornerClip(cornerRadius: cornerRadius))
         .onChange(of: url) { _, newURL in
             loadTask?.cancel()
             loadTask = nil
