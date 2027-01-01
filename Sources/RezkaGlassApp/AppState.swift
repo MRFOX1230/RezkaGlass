@@ -843,6 +843,19 @@ public final class AppState: ObservableObject {
         }
     }
 
+    private func isSeriesUpdateDisliked(_ item: SeriesUpdateItem) -> Bool {
+        guard !dismissedRecommendationKeys.isEmpty else { return false }
+        if !item.titleId.isEmpty, dismissedRecommendationKeys.contains("id:\(item.titleId)") {
+            return true
+        }
+        var keys: Set<String> = []
+        addTitleKeys(title: item.title, year: nil, into: &keys)
+        if let cachedOriginal = detailCache[item.titleId]?.item.originalTitle, !cachedOriginal.isEmpty {
+            addTitleKeys(title: cachedOriginal, year: nil, into: &keys)
+        }
+        return !dismissedRecommendationKeys.isDisjoint(with: keys)
+    }
+
     private func recomputeFilteredSeriesUpdatesValue() -> [SeriesUpdateItem] {
         guard filterUpdatesByBookmarked else {
             return Array(seriesUpdates.prefix(20))
@@ -856,6 +869,7 @@ public final class AppState: ObservableObject {
         myNormTitles.remove("")
 
         let matched = siteSeriesUpdates.compactMap { item -> SeriesUpdateItem? in
+            guard !isSeriesUpdateDisliked(item) else { return nil }
             let matchesId = myTitleIds.contains(item.titleId)
             let normTitle = RecommendationEngine.normalizeTitle(item.title)
             let matchesTitle = !normTitle.isEmpty && myNormTitles.contains(normTitle)
@@ -2781,6 +2795,9 @@ public final class AppState: ObservableObject {
             dislikedGenreCounts: dislikedGenreCounts
         )
         UserReactionsStore.save(snapshot)
+        if !siteSeriesUpdates.isEmpty {
+            rebuildMergedSeriesUpdates()
+        }
     }
 
     public func dismissPersonalizedRecommendation(_ rec: RankedRecommendation) {
@@ -3303,22 +3320,26 @@ public final class AppState: ObservableObject {
         myTitleIds.formUnion(continueWatching.map(\.titleId))
 
         // Берём ТОЛЬКО реальные свежие релизы серий с сервера HDRezka (`b-seriesupdate__block` с главной `/`),
-        // без примешивания старых недосмотренных сериалов из `/continue/`.
+        // без примешивания старых недосмотренных сериалов из `/continue/` и без дизлайкнутых тайтлов.
         // Ограничиваем до 20 самых свежих обновлений; если сериал есть в вашей истории/закладках — ставим бейдж «Мои сериалы».
-        let top20: [SeriesUpdateItem] = siteSeriesUpdates.prefix(20).map { item in
-            SeriesUpdateItem(
-                id: item.id,
-                titleId: item.titleId,
-                title: item.title,
-                pageURL: item.pageURL,
-                seasonNumber: item.seasonNumber,
-                episodeLabel: item.episodeLabel,
-                dubbingName: item.dubbingName,
-                dateGroup: Self.normalizeUpdateDateGroup(item.dateGroup),
-                isSeen: seenSeriesUpdateIds.contains(item.id),
-                isPersonalServerUpdate: myTitleIds.contains(item.titleId)
-            )
-        }
+        let top20: [SeriesUpdateItem] = siteSeriesUpdates
+            .lazy
+            .filter { !self.isSeriesUpdateDisliked($0) }
+            .prefix(20)
+            .map { item in
+                SeriesUpdateItem(
+                    id: item.id,
+                    titleId: item.titleId,
+                    title: item.title,
+                    pageURL: item.pageURL,
+                    seasonNumber: item.seasonNumber,
+                    episodeLabel: item.episodeLabel,
+                    dubbingName: item.dubbingName,
+                    dateGroup: Self.normalizeUpdateDateGroup(item.dateGroup),
+                    isSeen: seenSeriesUpdateIds.contains(item.id),
+                    isPersonalServerUpdate: myTitleIds.contains(item.titleId)
+                )
+            }
 
         self.seriesUpdates = top20
         self.rebuildFilteredSeriesUpdates()

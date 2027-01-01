@@ -631,7 +631,7 @@ struct CatalogGridView: View {
 
             HorizontalArrowCarousel {
                 HStack(spacing: 16) {
-                    ForEach(appState.continueWatching) { record in
+                    ForEach(Array(appState.continueWatching.prefix(20))) { record in
                         Button {
                             appState.resumeProgress(record, autoPlay: false, enterFullscreen: false)
                         } label: {
