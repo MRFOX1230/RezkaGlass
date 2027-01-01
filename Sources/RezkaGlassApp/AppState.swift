@@ -171,6 +171,7 @@ public final class AppState: ObservableObject {
 
     // Полноэкранный режим видеоплеера (скрывает вкладки/сайдбар/страницу и разворачивает окно macOS)
     @Published public var isPlayerFullscreen: Bool = false
+    @Published public var usesDedicatedFullscreenWindow: Bool = false
     @Published public var isPiPMode: Bool = false
     @Published public var isSystemDarkMode: Bool = AppState.detectSystemDarkMode()
     public let downloadManager = DownloadManager()
@@ -183,6 +184,7 @@ public final class AppState: ObservableObject {
     }
     private var systemThemeObserver: NSObjectProtocol?
     private var pipWindowController: PiPWindowController?
+    private var fullscreenWindowController: FullscreenPlayerWindowController?
     private var wasWindowFullscreenBeforePlayerFullscreen: Bool = false
     private var pendingFullscreenExitFallbackTask: Task<Void, Never>?
     public weak var mainHostWindow: NSWindow?
@@ -237,6 +239,7 @@ public final class AppState: ObservableObject {
     private var imdbRecsToken: UUID = UUID()
     private var lastRecommendationsRefreshedAt: Date = .distantPast
     private var recsAutoRefreshTask: Task<Void, Never>?
+    private var playerIdleWatchdogTask: Task<Void, Never>?
     private var recsWakeObservers: [NSObjectProtocol] = []
     private var triedFallbackURLs: Set<URL> = []
     private var preferredCDNHost: String?
@@ -294,6 +297,7 @@ public final class AppState: ObservableObject {
             enhancementConfig: loadedConfig.enhancements
         )
         self.configureMediaKeys()
+        self.startPlayerIdleWatchdog()
         self.searchHistory = UserDefaults.standard.stringArray(forKey: "rezka.searchHistory") ?? []
         let savedWatched = UserDefaults.standard.stringArray(forKey: "rezka.watchedEpisodes") ?? []
         self.watchedEpisodeKeys = Set(savedWatched)
@@ -568,6 +572,7 @@ public final class AppState: ObservableObject {
                         self.isStartingPlayback = false
                         self.player.stopForIdle()
                     }
+                    self.resetStaleWindowFocusIfNeeded()
                 } else if let session = self.tabManager.tabs.first(where: { $0.id == newTabID }) {
                     // Снимаем фокус с поля поиска/настроек при открытии вкладки видео, чтобы клавиатура плеера работала сразу
                     if let win = self.resolveHostWindow(),
@@ -696,6 +701,27 @@ public final class AppState: ObservableObject {
         }
     }
 
+    /// «Страховка» гибернации плеера: если не открыта ни одна вкладка тайтла (и нет PiP),
+    /// но libmpv всё ещё держит GPU/RAM-ресурсы, надёжно освобождаем их через `stopForIdle`.
+    /// Хвостовой `layout()`/`updateNSView` уходящего представления плеера мог отменить задачу
+    /// гибернации внутри `attachLayer` (`idleReleaseTask?.cancel()`) — без этого watchdog-а движок
+    /// держал ~1 ГБ (IOSurface/FBO/декодированные кадры + ~10 потоков libmpv) после любого просмотра,
+    /// из-за чего 120 Гц плавность интерфейса (особенно в «Истории») проседала до перезапуска приложения.
+    private func startPlayerIdleWatchdog() {
+        playerIdleWatchdogTask?.cancel()
+        playerIdleWatchdogTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard let self else { break }
+                guard self.tabManager.activeTabID == nil,
+                      !self.isPiPMode,
+                      self.loadedPlayerTabID == nil,
+                      self.player.holdsLiveResources else { continue }
+                self.player.stopForIdle()
+            }
+        }
+    }
+
     // MARK: - Полноэкранный режим плеера
 
     private func resolveHostWindow() -> NSWindow? {
@@ -724,6 +750,14 @@ public final class AppState: ObservableObject {
         }
     }
 
+    private var activeThemePalette: ThemePalette {
+        switch config.appearance.themeMode {
+        case .darkGlass: return ThemePalette(isDark: true)
+        case .lightClean: return ThemePalette(isDark: false)
+        case .system: return ThemePalette(isDark: isSystemDarkMode)
+        }
+    }
+
     public func enterPlayerFullscreen() {
         guard tabManager.activeTabID != nil else { return }
         pendingFullscreenExitFallbackTask?.cancel()
@@ -735,15 +769,42 @@ public final class AppState: ObservableObject {
             let alreadySystemFS = win.styleMask.contains(.fullScreen)
             wasWindowFullscreenBeforePlayerFullscreen = alreadySystemFS
             if alreadySystemFS {
+                usesDedicatedFullscreenWindow = false
                 withAnimation(.easeInOut(duration: 0.20)) {
                     isPlayerFullscreen = true
                 }
             } else {
-                // Без конкурирующей SwiftUI-анимации во время системного перехода NSWindow в Fullscreen Space
+                // Открываем выделенное полноэкранное NSWindow для плеера вместо `mainWindow.toggleFullScreen`,
+                // чтобы macOS не пробуждал Accessibility-дерево у главного NSHostingView (сохраняя 120 Гц во всех разделах).
+                fullscreenWindowController?.forceCloseImmediately()
+                usesDedicatedFullscreenWindow = true
                 isPlayerFullscreen = true
-                win.toggleFullScreen(nil)
+                let controller = FullscreenPlayerWindowController(
+                    appState: self,
+                    sourceWindow: win,
+                    palette: activeThemePalette,
+                    onDidExit: { [weak self] in
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            self.pendingFullscreenExitFallbackTask?.cancel()
+                            self.fullscreenWindowController = nil
+                            self.usesDedicatedFullscreenWindow = false
+                            self.wasWindowFullscreenBeforePlayerFullscreen = false
+                            if self.isPlayerFullscreen {
+                                self.isPlayerFullscreen = false
+                            }
+                            self.resolveHostWindow()?.makeKeyAndOrderFront(nil)
+                            DispatchQueue.main.async { [weak self] in
+                                self?.player.kickActiveLayerDisplay()
+                            }
+                        }
+                    }
+                )
+                self.fullscreenWindowController = controller
+                controller.enterFullscreen()
             }
         } else {
+            usesDedicatedFullscreenWindow = false
             isPlayerFullscreen = true
         }
     }
@@ -792,8 +853,17 @@ public final class AppState: ObservableObject {
     }
 
     public func exitPlayerFullscreen() {
-        guard isPlayerFullscreen else { return }
+        guard isPlayerFullscreen || fullscreenWindowController != nil else { return }
         pendingFullscreenExitFallbackTask?.cancel()
+        if let fsController = fullscreenWindowController {
+            fsController.exitFullscreen()
+            pendingFullscreenExitFallbackTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard !Task.isCancelled, let self, let stillOpen = self.fullscreenWindowController else { return }
+                stillOpen.forceCloseImmediately()
+            }
+            return
+        }
         if let win = resolveHostWindow(), win.styleMask.contains(.fullScreen) {
             if wasWindowFullscreenBeforePlayerFullscreen {
                 // Окно уже было на весь экран до входа в плеер — плавно возвращаемся на страницу тайтла без выхода из Space
@@ -824,6 +894,29 @@ public final class AppState: ObservableObject {
         wasWindowFullscreenBeforePlayerFullscreen = false
         if isPlayerFullscreen {
             isPlayerFullscreen = false
+        }
+        resetStaleWindowFocusIfNeeded()
+    }
+
+    /// Сбрасывает `firstResponder` обратно в `NSWindow` (`makeFirstResponder(nil)`), если он застрял
+    /// на `NSHostingView` или неактивном `NSView` после закрытия плеера/Fullscreen/поповера.
+    /// Без этого SwiftUI на macOS активирует `AccessibilityNode.updateFocusResponder()` на каждом
+    /// кадре прокрутки `LazyVStack`, съедая >80% главного потока на обходе `MultiViewResponder`.
+    public func resetStaleWindowFocusIfNeeded() {
+        let performReset: @MainActor () -> Void = { [weak self] in
+            guard let self, let win = self.resolveHostWindow() else { return }
+            guard let fr = win.firstResponder, fr !== win else { return }
+            if let textView = fr as? NSView,
+               (textView is NSTextView || textView is NSTextField),
+               !textView.isHiddenOrHasHiddenAncestor,
+               textView.alphaValue > 0.01 {
+                return
+            }
+            win.makeFirstResponder(nil)
+        }
+        performReset()
+        DispatchQueue.main.async {
+            performReset()
         }
     }
 

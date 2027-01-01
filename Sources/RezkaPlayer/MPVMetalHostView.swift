@@ -513,6 +513,16 @@ public final class MPVMetalNSView: NSView {
         }
     }
 
+    /// Принудительно переподключает этот видеослой к `MPVEngine` и перезапускает `CVDisplayLink`/перерисовку.
+    /// Используется после перехода миниатюра ↔ Fullscreen, чтобы картинка гарантированно оживала без паузы.
+    public func forceReattachAndRedraw() {
+        guard window != nil, !isHiddenOrHasHiddenAncestor, bounds.width > 1, bounds.height > 1 else { return }
+        MainActor.assumeIsolated {
+            engine?.attachLayer(glLayer)
+            engine?.kickActiveLayerDisplay()
+        }
+    }
+
     private func syncScaleAndAttach(forceDisplay: Bool) {
         guard bounds.width > 1, bounds.height > 1 else { return }
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
@@ -545,7 +555,11 @@ public final class MPVMetalNSView: NSView {
     // MARK: - Удержание ЛКМ для 2x (~200 мс) и надёжная обработка мыши/тачпада
 
     public override var acceptsFirstResponder: Bool {
-        true
+        // Клавиатура плеера (Space/стрелки/F/M/Esc) обрабатывается через local NSEvent-мониторы,
+        // поэтому MPVMetalNSView НЕ должен становиться firstResponder: после удаления вьюхи из окна
+        // AppKit передавал бы firstResponder в NSHostingView, из-за чего SwiftUI начинал на каждом кадре
+        // скролла вызывать AccessibilityNode.updateFocusResponder() с полным обходом MultiViewResponder.
+        false
     }
 
     public override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
@@ -554,9 +568,9 @@ public final class MPVMetalNSView: NSView {
 
     public override func mouseDown(with event: NSEvent) {
         // Снимаем зависший фокус со скрытых текстовых полей (например, поиска на «Главной»),
-        // чтобы клавиатура (Space/стрелки/F/M) гарантированно работала сразу после клика по видео.
-        if let win = window, win.firstResponder !== self {
-            win.makeFirstResponder(self)
+        // возвращая firstResponder окну (`nil`), а не `self`/NSHostingView.
+        if let win = window, let fr = win.firstResponder, fr !== win {
+            win.makeFirstResponder(nil)
         }
         if isMouseHold2xActive {
             cancelMouseHold()

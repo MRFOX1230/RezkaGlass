@@ -472,6 +472,9 @@ public final class MPVEngine: ObservableObject {
             prevLayer.setDisplayLinkPlaying(false)
             prevLayer.setOpticalFlowMode(.off)
             prevLayer.teardownFrameGenResources()
+            prevLayer.renderContext = nil
+            prevLayer.sharedGLContext = nil
+            prevLayer.sharedPixelFormat = nil
         }
 
         layer.sharedPixelFormat = sharedPixelFormat
@@ -501,8 +504,37 @@ public final class MPVEngine: ObservableObject {
         layer.setDisplayLinkPlaying(false)
         layer.setOpticalFlowMode(.off)
         layer.teardownFrameGenResources()
+        layer.renderContext = nil
+        layer.sharedGLContext = nil
+        layer.sharedPixelFormat = nil
         if activeGLLayer === layer {
             activeGLLayer = nil
+        }
+        // Представление плеера покинуто окно. Если поток не загружен — надёжно перевооружаем гибернацию:
+        // хвостовой `layout()`/`updateNSView` уходящего представления мог отменить предыдущую задачу
+        // освобождения внутри `attachLayer` (`idleReleaseTask?.cancel()`), из-за чего libmpv + GL-контексты
+        // бесконечно держали бы сотни МБ IOSurface/FBO/декодированных кадров после просмотра.
+        if currentStreamURL == nil && !isPlaying && pendingLoad == nil {
+            scheduleIdleEngineRelease()
+        }
+    }
+
+    /// Принудительно перезапускает `CVDisplayLink` / перерисовку у текущего видеослоя.
+    /// Нужен после смены окна (переход миниатюра ↔ Fullscreen/PiP), когда CoreAnimation мог не стартовать
+    /// `isAsynchronous = true` на слое, подключённом до завершения анимации показа окна (`alphaValue == 0`).
+    public func kickActiveLayerDisplay() {
+        guard let layer = activeGLLayer else { return }
+        let wantsAsync = (activeInterpolation != .off && isPlaying)
+        layer.setBlankFrame(currentStreamURL == nil || isAwaitingNewVideoFrame)
+        layer.setOpticalFlowMode(opticalFlowMode(for: activeInterpolation))
+        layer.setDisplayLinkPlaying(isPlaying)
+        syncLayerTiming()
+        if wantsAsync {
+            layer.isAsynchronous = false
+            layer.isAsynchronous = true
+        } else {
+            layer.isAsynchronous = false
+            layer.setNeedsDisplay()
         }
     }
 
@@ -1099,8 +1131,19 @@ public final class MPVEngine: ObservableObject {
         scheduleIdleEngineRelease()
     }
 
-    private func scheduleIdleEngineRelease() {
+    /// `true`, если libmpv / OpenGL-контексты / render-контекст ещё живы (заняты GPU и RAM).
+    /// Используется watchdog-ом `AppState`, чтобы надёжно освобождать плеер, когда не открыта ни одна вкладка тайтла.
+    public var holdsLiveResources: Bool {
+        mpv != nil || renderContext != nil || sharedGLContext != nil
+    }
+
+    /// Планирует полное освобождение GPU/VRAM (`releaseEngineContextsSafely`) через 0.9с простоя.
+    /// Если состояние ещё не чистое (переходная гонка при остановке воспроизведения), повторяет попытку
+    /// вместо молчаливого отказа: иначе отмена задачи в `attachLayer`/`ensureInitialized` оставляла бы
+    /// libmpv с сотнями МБ IOSurface/FBO навсегда и роняла 120 Гц плавность интерфейса после просмотра.
+    private func scheduleIdleEngineRelease(attempt: Int = 0) {
         guard mpv != nil || renderContext != nil || sharedGLContext != nil else { return }
+        guard attempt < 20 else { return }
         idleReleaseTask?.cancel()
         idleReleaseTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 900_000_000)
@@ -1109,6 +1152,7 @@ public final class MPVEngine: ObservableObject {
                   self.pendingLoad == nil,
                   !self.isPlaying,
                   !self.suppressOffscreenFrameSkip else {
+                self.scheduleIdleEngineRelease(attempt: attempt + 1)
                 return
             }
             self.releaseEngineContextsSafely()
@@ -1168,6 +1212,8 @@ public final class MPVEngine: ObservableObject {
                 stopGate.clear(rawHandle)
             }
         }
+
+        log("Гибернация завершена: libmpv + OpenGL-контексты освобождены (VRAM/RAM возвращены системе)")
     }
 
     public func togglePlayPause() {

@@ -20,6 +20,7 @@ struct MediaCardView: View, Equatable {
     var onToggleLike: (() -> Void)? = nil
     var onToggleDislike: (() -> Void)? = nil
     var onQuickBookmark: (() -> Void)? = nil
+    var fixedCardWidth: CGFloat? = nil
     var fixedPosterHeight: CGFloat? = nil
     var enableContextMenu: Bool = false
 
@@ -34,6 +35,7 @@ struct MediaCardView: View, Equatable {
             && lhs.isBookmarked == rhs.isBookmarked
             && lhs.bookmarkFolders.count == rhs.bookmarkFolders.count
             && lhs.currentBookmarkFolder?.id == rhs.currentBookmarkFolder?.id
+            && lhs.fixedCardWidth == rhs.fixedCardWidth
             && lhs.fixedPosterHeight == rhs.fixedPosterHeight
             && lhs.enableContextMenu == rhs.enableContextMenu
             && lhs.palette.isDark == rhs.palette.isDark
@@ -57,9 +59,14 @@ struct MediaCardView: View, Equatable {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             if let fixedH = fixedPosterHeight {
-                posterCardContent
-                    .frame(maxWidth: .infinity)
-                    .frame(height: fixedH)
+                if let fixedW = fixedCardWidth {
+                    posterCardContent
+                        .frame(width: fixedW, height: fixedH)
+                } else {
+                    posterCardContent
+                        .frame(maxWidth: .infinity)
+                        .frame(height: fixedH)
+                }
             } else {
                 Color.clear
                     .aspectRatio(2.0 / 3.0, contentMode: .fit)
@@ -81,7 +88,7 @@ struct MediaCardView: View, Equatable {
                         .lineLimit(1)
                 }
             }
-            .frame(height: 54, alignment: .topLeading)
+            .frame(width: fixedCardWidth, height: 54, alignment: .topLeading)
         }
         .contentShape(Rectangle())
         .onTapGesture {

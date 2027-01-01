@@ -139,6 +139,12 @@ struct PlayerOverlayView: View {
         appState.isPlayerFullscreen ? 22 : 20
     }
 
+    private var fullscreenTopNotchInset: CGFloat {
+        guard appState.isPlayerFullscreen else { return 0 }
+        let screen = NSApp.keyWindow?.screen ?? NSScreen.main
+        return max(0, screen?.safeAreaInsets.top ?? 0)
+    }
+
     var body: some View {
         ZStack {
             if showStatsOverlay {
@@ -149,7 +155,9 @@ struct PlayerOverlayView: View {
                     }
                     Spacer()
                 }
-                .padding(16)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
+                .padding(.top, fullscreenTopNotchInset > 0 ? fullscreenTopNotchInset + 14 : 16)
             }
 
             if player.isHoldSpeedActive {
@@ -160,7 +168,7 @@ struct PlayerOverlayView: View {
                         .padding(.horizontal, 18)
                         .padding(.vertical, 8)
                         .liquidGlass(cornerRadius: 20, material: .hudWindow, tintOpacity: 0.14, forceDarkCinema: true)
-                        .padding(.top, 18)
+                        .padding(.top, fullscreenTopNotchInset > 0 ? fullscreenTopNotchInset + 14 : 18)
                     Spacer()
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.94)))

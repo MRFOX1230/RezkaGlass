@@ -363,4 +363,43 @@ struct MPVRenderAndShaderTests {
         #expect(engine.hasRenderContext == true)
         engine.stopForIdle()
     }
+
+    @Test("Idle release survives a trailing attachLayer cancel (view-removal race) and fully frees mpv/GL contexts")
+    func idleReleaseSurvivesTrailingAttachCancel() async throws {
+        let engine = MPVEngine.shared
+        guard engine.isLibMPVAvailable else { return }
+        engine.applyEnhancement(preset: .off, interpolation: .off)
+
+        #expect(engine.ensureInitialized() == true)
+
+        // Живое представление плеера: слой присоединён (как `MPVMetalNSView.layout()`/`updateNSView`)
+        let layer = MPVOpenGLLayer()
+        layer.sharedPixelFormat = engine.sharedPixelFormat
+        layer.sharedGLContext = engine.sharedGLContext
+        layer.renderContext = engine.renderContext
+        engine.attachLayer(layer)
+        #expect(engine.holdsLiveResources == true)
+
+        // Короткое воспроизведение синтетического потока — движок накапливает реальные GPU-буферы
+        engine.loadRawTarget("av://lavfi:testsrc=size=320x180:rate=24:duration=6", autoPlay: true)
+        try await Task.sleep(nanoseconds: 600_000_000)
+
+        // Пользователь уходит с вкладки: `stopForIdle` планирует гибернацию через 0.9с…
+        engine.stopForIdle()
+        // …но хвостовой проход layout/update уходящего представления снова присоединяет слой
+        // и молча отменяет задачу гибернации (`attachLayer` → `idleReleaseTask?.cancel()`).
+        engine.attachLayer(layer)
+
+        // Представление в итоге покидает окно: `detachLayer` обязан перевооружить гибернацию.
+        engine.detachLayer(layer)
+
+        // Ждём окно 0.9с гибернации (+ запас на ретраи)
+        try await Task.sleep(nanoseconds: 1_400_000_000)
+        #expect(engine.hasRenderContext == false, "Idle release must survive a trailing attachLayer cancel")
+        #expect(engine.holdsLiveResources == false, "mpv + GL contexts must be fully destroyed after the view leaves the window")
+
+        // Следующее воспроизведение должно инициализироваться начисто
+        #expect(engine.ensureInitialized() == true)
+        engine.shutdown()
+    }
 }

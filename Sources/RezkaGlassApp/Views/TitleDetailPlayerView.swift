@@ -250,6 +250,8 @@ struct TitleDetailPlayerView: View {
                             }
                         }
                         .frame(width: viewportW, alignment: .top)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityHidden(true)
                     }
                     .frame(width: viewportW, alignment: .top)
                     .background(

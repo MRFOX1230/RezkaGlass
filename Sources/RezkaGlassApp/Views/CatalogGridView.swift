@@ -234,9 +234,11 @@ private struct CatalogGridContentView: View, Equatable {
             let rowChunks = chunkItems(items, columns: gridColumnCount)
             GeometryReader { scrollGeo in
                 let viewportW = max(320, scrollGeo.size.width)
-                let computedPosterH = round(max(100, (viewportW - 52 - 16 * CGFloat(gridColumnCount - 1)) / CGFloat(gridColumnCount)) * 1.5)
+                let contentW = max(268, viewportW - 52)
+                let computedCardW = floor(max(100, (contentW - 16 * CGFloat(gridColumnCount - 1)) / CGFloat(gridColumnCount)))
+                let computedPosterH = round(computedCardW * 1.5)
                 ScrollView(.vertical, showsIndicators: true) {
-                    LazyVStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 16) {
                         if isHomeMode && searchQuery.isEmpty && filter.contentType == nil {
                             PersonalizedRecommendationsShelfView(
                                 isActive: isActive,
@@ -294,7 +296,8 @@ private struct CatalogGridContentView: View, Equatable {
                             .padding(.bottom, 12)
                         }
 
-                        if isLoadingCatalog && items.isEmpty {
+                        LazyVStack(alignment: .leading, spacing: 16) {
+                            if isLoadingCatalog && items.isEmpty {
                             VStack(spacing: 16) {
                                 ForEach(0..<2, id: \.self) { _ in
                                     HStack(spacing: 18) {
@@ -357,12 +360,14 @@ private struct CatalogGridContentView: View, Equatable {
                                 .padding(.top, 6)
                             }
 
-                            ForEach(Array(rowChunks.enumerated()), id: \.element.id) { rowIndex, chunk in
+                            ForEach(rowChunks) { chunk in
+                                let rowIndex = chunk.rowIndex
                                 CatalogCardChunkRowView(
                                     isActive: isActive,
                                     chunkID: chunk.id,
                                     items: chunk.items,
-                                    gridColumnCount: gridColumnCount,
+                                    rowWidth: contentW,
+                                    cardWidth: computedCardW,
                                     posterHeight: computedPosterH,
                                     rowRatings: chunk.items.map { appState.ratingsByTitleId[$0.id] ?? $0.embeddedRatings },
                                     rowReactionsMask: Self.reactionsMask(for: chunk.items, appState: appState),
@@ -406,10 +411,13 @@ private struct CatalogGridContentView: View, Equatable {
                                 .equatable()
                             }
                         }
+                        }
                     }
                     .padding(.horizontal, 26)
                     .padding(.bottom, 28)
                     .frame(width: viewportW, alignment: .leading)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityHidden(true)
                     .background(
                         VerticalScrollElasticityLock()
                             .frame(width: 0, height: 0)
@@ -423,6 +431,7 @@ private struct CatalogGridContentView: View, Equatable {
 
     private struct CatalogRowChunk: Identifiable {
         let id: String
+        let rowIndex: Int
         let items: [MediaItem]
     }
 
@@ -452,12 +461,14 @@ private struct CatalogGridContentView: View, Equatable {
         var result: [CatalogRowChunk] = []
         result.reserveCapacity((source.count + columns - 1) / columns)
         var idx = 0
+        var rowIdx = 0
         while idx < source.count {
             let end = min(idx + columns, source.count)
             let slice = Array(source[idx..<end])
             let id = "\(slice[0].id)-\(idx)-\(columns)"
-            result.append(CatalogRowChunk(id: id, items: slice))
+            result.append(CatalogRowChunk(id: id, rowIndex: rowIdx, items: slice))
             idx = end
+            rowIdx += 1
         }
         return result
     }
@@ -714,8 +725,8 @@ private struct PersonalizedRecommendationsShelfView: View, Equatable {
             }
 
             if !recommendations.isEmpty {
-                HorizontalArrowCarousel(arrowVerticalOffset: -30, resetScrollToken: recScrollResetToken) {
-                    HStack(alignment: .top, spacing: 16) {
+                HorizontalArrowCarousel(arrowVerticalOffset: -36, resetScrollToken: recScrollResetToken) {
+                    HStack(alignment: .top, spacing: 18) {
                         ForEach(recommendations) { rec in
                             PersonalizedRecommendationCardView(
                                 rec: rec,
@@ -742,10 +753,9 @@ private struct PersonalizedRecommendationsShelfView: View, Equatable {
                             .equatable()
                         }
                     }
-                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.vertical, 2)
                 }
-                .frame(height: 360)
+                .frame(height: 436)
                 .opacity(isLoading ? 0.55 : 1.0)
                 .animation(.easeOut(duration: 0.22), value: isLoading)
                 .onChange(of: isLoading) { wasLoading, isNowLoading in
@@ -755,12 +765,12 @@ private struct PersonalizedRecommendationsShelfView: View, Equatable {
                 }
             } else {
                 PassthroughHorizontalScrollView {
-                    HStack(spacing: 16) {
+                    HStack(spacing: 18) {
                         ForEach(0..<7, id: \.self) { idx in
-                            VStack(alignment: .leading, spacing: 8) {
-                                RecShimmerCard(width: 192, height: 288, cornerRadius: 16, isDark: palette.isDark, delay: Double(idx) * 0.08)
-                                RecShimmerCard(width: 156, height: 15, cornerRadius: 5, isDark: palette.isDark, delay: Double(idx) * 0.08)
-                                RecShimmerCard(width: 112, height: 12, cornerRadius: 4, isDark: palette.isDark, delay: Double(idx) * 0.08)
+                            VStack(alignment: .leading, spacing: 10) {
+                                RecShimmerCard(width: 236, height: 354, cornerRadius: 18, isDark: palette.isDark, delay: Double(idx) * 0.08)
+                                RecShimmerCard(width: 190, height: 16, cornerRadius: 5, isDark: palette.isDark, delay: Double(idx) * 0.08)
+                                RecShimmerCard(width: 136, height: 13, cornerRadius: 4, isDark: palette.isDark, delay: Double(idx) * 0.08)
                             }
                         }
                     }
@@ -768,7 +778,7 @@ private struct PersonalizedRecommendationsShelfView: View, Equatable {
                 }
             }
         }
-        .padding(20)
+        .padding(22)
         .background(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .fill(
@@ -929,6 +939,7 @@ private struct CatalogHorizontalShelfView: View, Equatable {
                             onToggleLike: { appState.toggleLikeForTitle(item) },
                             onToggleDislike: { appState.toggleDislikeForTitle(item) },
                             onQuickBookmark: { appState.quickToggleBookmark(for: item) },
+                            fixedCardWidth: 168,
                             fixedPosterHeight: 252
                         )
                         .equatable()
@@ -981,7 +992,8 @@ private struct CatalogCardChunkRowView: View, Equatable {
     let isActive: Bool
     let chunkID: String
     let items: [MediaItem]
-    let gridColumnCount: Int
+    let rowWidth: CGFloat
+    let cardWidth: CGFloat
     let posterHeight: CGFloat
     let rowRatings: [RatingPair?]
     let rowReactionsMask: Int
@@ -995,7 +1007,8 @@ private struct CatalogCardChunkRowView: View, Equatable {
         }
         return lhs.isActive == rhs.isActive
             && lhs.chunkID == rhs.chunkID
-            && lhs.gridColumnCount == rhs.gridColumnCount
+            && lhs.rowWidth == rhs.rowWidth
+            && lhs.cardWidth == rhs.cardWidth
             && lhs.posterHeight == rhs.posterHeight
             && lhs.items == rhs.items
             && lhs.rowRatings == rhs.rowRatings
@@ -1007,7 +1020,8 @@ private struct CatalogCardChunkRowView: View, Equatable {
     var body: some View {
         let cardTotalHeight = posterHeight + 63
         HStack(alignment: .top, spacing: 16) {
-            ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+            ForEach(0..<items.count, id: \.self) { idx in
+                let item = items[idx]
                 let rating = idx < rowRatings.count ? rowRatings[idx] : item.embeddedRatings
                 let bitBase = idx * 3
                 let isLiked = idx < 16 ? ((rowReactionsMask & (1 << bitBase)) != 0) : appState.isTitleLiked(item)
@@ -1028,21 +1042,14 @@ private struct CatalogCardChunkRowView: View, Equatable {
                     onToggleLike: { appState.toggleLikeForTitle(item) },
                     onToggleDislike: { appState.toggleDislikeForTitle(item) },
                     onQuickBookmark: { appState.quickToggleBookmark(for: item) },
+                    fixedCardWidth: cardWidth,
                     fixedPosterHeight: posterHeight
                 )
                 .equatable()
-                .frame(maxWidth: .infinity)
-                .frame(height: cardTotalHeight)
-            }
-            if items.count < gridColumnCount {
-                ForEach(0..<(gridColumnCount - items.count), id: \.self) { _ in
-                    Color.clear
-                        .frame(maxWidth: .infinity)
-                        .frame(height: cardTotalHeight)
-                }
+                .frame(width: cardWidth, height: cardTotalHeight)
             }
         }
-        .frame(height: cardTotalHeight)
+        .frame(width: rowWidth, height: cardTotalHeight, alignment: .leading)
     }
 }
 
@@ -1069,22 +1076,22 @@ private struct PersonalizedRecommendationCardView: View, Equatable {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 10) {
             ZStack(alignment: .topLeading) {
-                CachedPosterView(url: rec.posterURL, title: rec.title, cornerRadius: 16)
-                    .frame(width: 192, height: 288)
+                CachedPosterView(url: rec.posterURL, title: rec.title, cornerRadius: 18, maxPixelSize: 512)
+                    .frame(width: 236, height: 354)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 16)
-                            .stroke(palette.border, lineWidth: 0.8)
+                        RoundedRectangle(cornerRadius: 18)
+                            .stroke(palette.border, lineWidth: 0.85)
                     )
 
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 6) {
                         Text(rec.sourceBadge)
-                            .font(.system(size: 11, weight: .bold))
+                            .font(.system(size: 11.5, weight: .bold))
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4.5)
                             .background(
                                 (rec.sourceBadge == "Открытие"
                                  ? Color.purple.opacity(0.88)
@@ -1101,20 +1108,20 @@ private struct PersonalizedRecommendationCardView: View, Equatable {
                         if isAlreadyLiked {
                             Button(action: onHideLiked) {
                                 Image(systemName: "xmark")
-                                    .font(.system(size: 10.5, weight: .bold))
+                                    .font(.system(size: 11, weight: .bold))
                                     .foregroundStyle(.white.opacity(0.92))
-                                    .frame(width: 26, height: 26)
+                                    .frame(width: 28, height: 28)
                                     .background(Color.black.opacity(0.72), in: Circle())
                                     .contentShape(Circle())
                             }
                             .buttonStyle(.plain)
                         } else {
-                            HStack(spacing: 4) {
+                            HStack(spacing: 5) {
                                 Button(action: onLike) {
                                     Image(systemName: "hand.thumbsup.fill")
-                                        .font(.system(size: 10.5, weight: .bold))
+                                        .font(.system(size: 11, weight: .bold))
                                         .foregroundStyle(.green)
-                                        .frame(width: 26, height: 26)
+                                        .frame(width: 28, height: 28)
                                         .background(Color.black.opacity(0.72), in: Circle())
                                         .contentShape(Circle())
                                 }
@@ -1122,9 +1129,9 @@ private struct PersonalizedRecommendationCardView: View, Equatable {
 
                                 Button(action: onDislike) {
                                     Image(systemName: "hand.thumbsdown.fill")
-                                        .font(.system(size: 10.5, weight: .bold))
+                                        .font(.system(size: 11, weight: .bold))
                                         .foregroundStyle(.red.opacity(0.92))
-                                        .frame(width: 26, height: 26)
+                                        .frame(width: 28, height: 28)
                                         .background(Color.black.opacity(0.72), in: Circle())
                                         .contentShape(Circle())
                                 }
@@ -1138,10 +1145,10 @@ private struct PersonalizedRecommendationCardView: View, Equatable {
                     HStack(alignment: .bottom, spacing: 6) {
                         if let ratingText = rec.ratingText {
                             Text(ratingText)
-                                .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                                .font(.system(size: 12, weight: .bold, design: .rounded))
                                 .foregroundStyle(.white)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4.5)
                                 .background(Color.black.opacity(0.74), in: Capsule())
                         }
 
@@ -1149,9 +1156,9 @@ private struct PersonalizedRecommendationCardView: View, Equatable {
 
                         Button(action: onQuickBookmark) {
                             Image(systemName: isBookmarked ? "bookmark.fill" : "bookmark")
-                                .font(.system(size: 10.5, weight: .bold))
+                                .font(.system(size: 11, weight: .bold))
                                 .foregroundStyle(isBookmarked ? .yellow : .white.opacity(0.92))
-                                .frame(width: 26, height: 26)
+                                .frame(width: 28, height: 28)
                                 .background(Color.black.opacity(0.78), in: Circle())
                                 .overlay(
                                     Circle()
@@ -1165,25 +1172,25 @@ private struct PersonalizedRecommendationCardView: View, Equatable {
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(9)
+                .padding(10)
             }
-            .frame(width: 192, height: 288)
+            .frame(width: 236, height: 354)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(rec.title)
-                    .font(.system(size: 15, weight: .bold))
+                    .font(.system(size: 16, weight: .bold))
                     .foregroundStyle(palette.primaryText)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
 
                 Text(rec.reasonText)
-                    .font(.system(size: 12))
+                    .font(.system(size: 12.5))
                     .foregroundStyle(rec.matchCount >= 2 ? palette.accent : palette.mutedText)
                     .lineLimit(1)
             }
-            .frame(width: 192, height: 58, alignment: .topLeading)
+            .frame(width: 236, height: 64, alignment: .topLeading)
         }
-        .frame(width: 192)
+        .frame(width: 236)
         .contentShape(Rectangle())
         .onTapGesture {
             onOpen()

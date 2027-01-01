@@ -166,79 +166,93 @@ private struct FullscreenTopBarView: View {
         return !player.isHoldSpeedActive && (hud.isHUDVisible || isUserPaused)
     }
 
+    private var fullscreenTopNotchInset: CGFloat {
+        let screen = NSApp.keyWindow?.screen ?? NSScreen.main
+        return max(0, screen?.safeAreaInsets.top ?? 0)
+    }
+
     var body: some View {
-        ZStack {
-            if isVisible {
-                VStack {
-                    HStack(alignment: .top) {
-                        if let detail = appState.activeDetail {
-                            let activeTab = tabManager.activeTab
-                            HStack(spacing: 11) {
-                                CachedPosterView(
-                                    url: detail.item.posterURL ?? activeTab?.posterURL,
-                                    title: "",
-                                    cornerRadius: 6,
-                                    maxPixelSize: 180
-                                )
-                                .frame(width: 30, height: 44)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.6)
-                                )
+        GeometryReader { geo in
+            let notchInset = fullscreenTopNotchInset
+            let topPadding: CGFloat = notchInset > 0 ? (notchInset + 14) : 20
+            let maxCardWidth: CGFloat = max(280, min(geo.size.width * 0.48 - 22, 680))
 
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(detail.item.title)
-                                        .font(.system(size: 15.5, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .lineLimit(1)
+            ZStack {
+                if isVisible {
+                    VStack {
+                        HStack(alignment: .top) {
+                            if let detail = appState.activeDetail {
+                                let activeTab = tabManager.activeTab
+                                HStack(spacing: 11) {
+                                    CachedPosterView(
+                                        url: detail.item.posterURL ?? activeTab?.posterURL,
+                                        title: "",
+                                        cornerRadius: 6,
+                                        maxPixelSize: 180
+                                    )
+                                    .frame(width: 30, height: 44)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.6)
+                                    )
 
-                                    if (!detail.seasons.isEmpty || detail.isSeriesPlayer), let tab = activeTab {
-                                        HStack(spacing: 6) {
-                                            Text("Сезон \(tab.season) · Серия \(tab.episode)")
-                                                .font(.system(size: 12.5, weight: .semibold))
-                                                .foregroundStyle(.white.opacity(0.78))
-                                                .fixedSize(horizontal: true, vertical: false)
-
-                                            if let episodeName = detail.episodeDisplayName(season: tab.season, episode: tab.episode) {
-                                                Text("·")
-                                                    .font(.system(size: 12.5, weight: .semibold))
-                                                    .foregroundStyle(.white.opacity(0.45))
-
-                                                Text(episodeName)
-                                                    .font(.system(size: 12.5, weight: .medium))
-                                                    .foregroundStyle(.white.opacity(0.68))
-                                                    .lineLimit(1)
-                                                    .truncationMode(.tail)
-                                            }
-                                        }
-                                    } else if let year = detail.item.year {
-                                        Text(String(year))
-                                            .font(.system(size: 12.5, weight: .medium))
-                                            .foregroundStyle(.white.opacity(0.72))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(detail.item.title)
+                                            .font(.system(size: 15.5, weight: .bold))
+                                            .foregroundStyle(.white)
                                             .lineLimit(1)
+                                            .truncationMode(.tail)
+
+                                        if (!detail.seasons.isEmpty || detail.isSeriesPlayer), let tab = activeTab {
+                                            HStack(spacing: 6) {
+                                                Text("Сезон \(tab.season) · Серия \(tab.episode)")
+                                                    .font(.system(size: 12.5, weight: .semibold))
+                                                    .foregroundStyle(.white.opacity(0.78))
+                                                    .fixedSize(horizontal: true, vertical: false)
+
+                                                if let episodeName = detail.episodeDisplayName(season: tab.season, episode: tab.episode) {
+                                                    Text("·")
+                                                        .font(.system(size: 12.5, weight: .semibold))
+                                                        .foregroundStyle(.white.opacity(0.45))
+
+                                                    Text(episodeName)
+                                                        .font(.system(size: 12.5, weight: .medium))
+                                                        .foregroundStyle(.white.opacity(0.68))
+                                                        .lineLimit(1)
+                                                        .truncationMode(.tail)
+                                                }
+                                            }
+                                        } else if let year = detail.item.year {
+                                            Text(String(year))
+                                                .font(.system(size: 12.5, weight: .medium))
+                                                .foregroundStyle(.white.opacity(0.72))
+                                                .lineLimit(1)
+                                        }
                                     }
                                 }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .liquidGlass(cornerRadius: 13, material: .hudWindow, tintOpacity: 0.12, forceDarkCinema: true)
+                                .frame(maxWidth: maxCardWidth, alignment: .leading)
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .liquidGlass(cornerRadius: 13, material: .hudWindow, tintOpacity: 0.12, forceDarkCinema: true)
+                            Spacer()
                         }
+                        .padding(.horizontal, 22)
+                        .padding(.top, topPadding)
                         Spacer()
                     }
-                    .padding(.horizontal, 22)
-                    .padding(.top, 20)
-                    Spacer()
+                    .transition(.opacity)
                 }
-                .transition(.opacity)
             }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .animation(.easeOut(duration: 0.22), value: hud.isHUDVisible)
+            .animation(.easeOut(duration: 0.16), value: player.isHoldSpeedActive)
         }
-        .animation(.easeOut(duration: 0.22), value: hud.isHUDVisible)
-        .animation(.easeOut(duration: 0.16), value: player.isHoldSpeedActive)
     }
 }
 
 /// Полноэкранный контейнер видеоплеера на 100% экрана без сайдбара и вкладок.
-private struct FullscreenPlayerContainerView: View {
+struct FullscreenPlayerContainerView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var tabManager: TabManager
 
@@ -361,6 +375,9 @@ struct MainShellView: View {
             } else {
                 // Основной интерфейс всегда остаётся в иерархии (не уничтожается при входе в полноэкранный плеер),
                 // благодаря чему при выходе из Fullscreen позиция прокрутки на странице тайтла сохраняется до пикселя.
+                let inlineFullscreenActive = appState.isPlayerFullscreen
+                    && !appState.usesDedicatedFullscreenWindow
+                    && tabManager.activeTabID != nil
                 VStack(spacing: 0) {
                     TabStripView(
                         themeMode: appState.config.appearance.themeMode,
@@ -422,6 +439,7 @@ struct MainShellView: View {
                             .opacity(activeSection == .home ? 1 : 0)
                             .allowsHitTesting(activeSection == .home)
                             .disabled(activeSection != .home)
+                            .accessibilityHidden(activeSection != .home)
                             .zIndex(activeSection == .home ? 2 : 0)
 
                             if keptSecondary == .collections {
@@ -430,6 +448,7 @@ struct MainShellView: View {
                                     .opacity(activeSection == .collections ? 1 : 0)
                                     .allowsHitTesting(activeSection == .collections)
                                     .disabled(activeSection != .collections)
+                                    .accessibilityHidden(activeSection != .collections)
                                     .zIndex(activeSection == .collections ? 2 : 0)
                             }
 
@@ -439,6 +458,7 @@ struct MainShellView: View {
                                     .opacity(activeSection == .updates ? 1 : 0)
                                     .allowsHitTesting(activeSection == .updates)
                                     .disabled(activeSection != .updates)
+                                    .accessibilityHidden(activeSection != .updates)
                                     .zIndex(activeSection == .updates ? 2 : 0)
                             }
 
@@ -448,6 +468,7 @@ struct MainShellView: View {
                                     .opacity(activeSection == .bookmarks ? 1 : 0)
                                     .allowsHitTesting(activeSection == .bookmarks)
                                     .disabled(activeSection != .bookmarks)
+                                    .accessibilityHidden(activeSection != .bookmarks)
                                     .zIndex(activeSection == .bookmarks ? 2 : 0)
                             }
 
@@ -457,6 +478,7 @@ struct MainShellView: View {
                                     .opacity(activeSection == .history ? 1 : 0)
                                     .allowsHitTesting(activeSection == .history)
                                     .disabled(activeSection != .history)
+                                    .accessibilityHidden(activeSection != .history)
                                     .zIndex(activeSection == .history ? 2 : 0)
                             }
 
@@ -466,6 +488,7 @@ struct MainShellView: View {
                                     .opacity(activeSection == .reactions ? 1 : 0)
                                     .allowsHitTesting(activeSection == .reactions)
                                     .disabled(activeSection != .reactions)
+                                    .accessibilityHidden(activeSection != .reactions)
                                     .zIndex(activeSection == .reactions ? 2 : 0)
                             }
 
@@ -475,6 +498,7 @@ struct MainShellView: View {
                                     .opacity(activeSection == .downloads ? 1 : 0)
                                     .allowsHitTesting(activeSection == .downloads)
                                     .disabled(activeSection != .downloads)
+                                    .accessibilityHidden(activeSection != .downloads)
                                     .zIndex(activeSection == .downloads ? 2 : 0)
                             }
 
@@ -494,14 +518,15 @@ struct MainShellView: View {
                             if newSection != .home && newSection != .settings {
                                 warmSecondarySection = newSection
                             }
+                            appState.resetStaleWindowFocusIfNeeded()
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
-                .opacity(appState.isPlayerFullscreen && tabManager.activeTabID != nil ? 0 : 1)
-                .allowsHitTesting(!appState.isPlayerFullscreen)
+                .opacity(inlineFullscreenActive ? 0 : 1)
+                .allowsHitTesting(!inlineFullscreenActive)
 
-                if appState.isPlayerFullscreen && tabManager.activeTabID != nil {
+                if inlineFullscreenActive {
                     FullscreenPlayerContainerView()
                         .transition(.opacity)
                         .zIndex(20)
