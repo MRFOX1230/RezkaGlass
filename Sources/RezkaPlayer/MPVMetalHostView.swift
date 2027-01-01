@@ -395,7 +395,6 @@ public final class MPVMetalNSView: NSView {
         self.wantsLayer = true
         self.layerContentsRedrawPolicy = .duringViewResize
 
-        installSpacebarMonitors()
         installResignSafetyObservers()
     }
 
@@ -456,12 +455,14 @@ public final class MPVMetalNSView: NSView {
             pendingSingleClickTimer = nil
             cancelMouseHold()
             cancelSpaceHold()
+            removeSpacebarMonitors()
             glLayer.isAsynchronous = false
             glLayer.setDisplayLinkPlaying(false)
             MainActor.assumeIsolated {
                 engine?.detachLayer(glLayer)
             }
         } else {
+            installSpacebarMonitors()
             syncScaleAndAttach()
         }
     }
@@ -739,7 +740,19 @@ public final class MPVMetalNSView: NSView {
         return false
     }
 
+    private func removeSpacebarMonitors() {
+        if let keyDownMonitor {
+            NSEvent.removeMonitor(keyDownMonitor)
+            self.keyDownMonitor = nil
+        }
+        if let keyUpMonitor {
+            NSEvent.removeMonitor(keyUpMonitor)
+            self.keyUpMonitor = nil
+        }
+    }
+
     private func installSpacebarMonitors() {
+        guard keyDownMonitor == nil && keyUpMonitor == nil else { return }
         keyDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.canHandlePlayerKeyboardShortcuts() else { return event }
 

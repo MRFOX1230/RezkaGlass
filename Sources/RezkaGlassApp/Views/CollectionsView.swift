@@ -202,7 +202,7 @@ private struct CollectionsContentView: View, Equatable {
             let cardHeight = floor(cardWidth * 0.56)
 
             ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 18) {
+                LazyVStack(alignment: .leading, spacing: 18) {
                     if appState.isLoadingCollections && appState.collections.isEmpty {
                         HStack(spacing: 10) {
                             ProgressView().controlSize(.small)
@@ -229,37 +229,28 @@ private struct CollectionsContentView: View, Equatable {
                         .padding(.top, 80)
                     } else {
                         let chunks = chunkCollections(items, columns: cols)
-                        let eagerCount = min(14, chunks.count)
 
-                        // Первые 14 рядов (до 56 карточек) монтируются сразу в VStack для плавного 120 Гц скролла
-                        VStack(alignment: .leading, spacing: 18) {
-                            ForEach(chunks.prefix(eagerCount)) { chunk in
-                                CollectionChunkRowView(
-                                    chunk: chunk,
-                                    columns: cols,
-                                    spacing: spacing,
-                                    cardHeight: cardHeight,
-                                    palette: palette,
-                                    onOpen: { appState.openCollection($0) }
-                                )
-                                .equatable()
-                                .frame(height: cardHeight)
-                            }
-                        }
-
-                        if chunks.count > eagerCount {
-                            LazyVStack(alignment: .leading, spacing: 18) {
-                                ForEach(chunks.dropFirst(eagerCount)) { chunk in
-                                    CollectionChunkRowView(
-                                        chunk: chunk,
-                                        columns: cols,
-                                        spacing: spacing,
-                                        cardHeight: cardHeight,
-                                        palette: palette,
-                                        onOpen: { appState.openCollection($0) }
-                                    )
-                                    .equatable()
-                                    .frame(height: cardHeight)
+                        ForEach(Array(chunks.enumerated()), id: \.element.id) { rowIndex, chunk in
+                            CollectionChunkRowView(
+                                chunk: chunk,
+                                columns: cols,
+                                spacing: spacing,
+                                cardHeight: cardHeight,
+                                palette: palette,
+                                onOpen: { appState.openCollection($0) }
+                            )
+                            .equatable()
+                            .frame(height: cardHeight)
+                            .onAppear {
+                                if rowIndex % 2 == 0 {
+                                    let start = rowIndex + 1
+                                    let end = min(chunks.count, start + 6)
+                                    if start < end {
+                                        let urls = chunks[start..<end].flatMap(\.items).compactMap(\.coverURL)
+                                        if !urls.isEmpty {
+                                            PosterImageCache.shared.prefetch(urls: urls)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -366,7 +357,7 @@ private struct CollectionsContentView: View, Equatable {
             let cardTotalHeight = posterHeight + 63
 
             ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 20) {
+                LazyVStack(alignment: .leading, spacing: 20) {
                     if appState.isLoadingSelectedCollection && appState.selectedCollectionItems.isEmpty {
                         HStack(spacing: 10) {
                             ProgressView().controlSize(.small)
@@ -390,20 +381,21 @@ private struct CollectionsContentView: View, Equatable {
                     } else {
                         let _ = appState.titleReactionsVersion
                         let chunks = chunkMediaItems(appState.selectedCollectionItems, columns: cols)
-                        let eagerCount = min(8, chunks.count)
 
-                        VStack(alignment: .leading, spacing: 20) {
-                            ForEach(chunks.prefix(eagerCount)) { chunk in
-                                collectionMediaRow(chunk: chunk, cols: cols, spacing: spacing, posterHeight: posterHeight, cardTotalHeight: cardTotalHeight)
-                            }
-                        }
-
-                        if chunks.count > eagerCount {
-                            LazyVStack(alignment: .leading, spacing: 20) {
-                                ForEach(chunks.dropFirst(eagerCount)) { chunk in
-                                    collectionMediaRow(chunk: chunk, cols: cols, spacing: spacing, posterHeight: posterHeight, cardTotalHeight: cardTotalHeight)
+                        ForEach(Array(chunks.enumerated()), id: \.element.id) { rowIndex, chunk in
+                            collectionMediaRow(chunk: chunk, cols: cols, spacing: spacing, posterHeight: posterHeight, cardTotalHeight: cardTotalHeight)
+                                .onAppear {
+                                    if rowIndex % 2 == 0 {
+                                        let start = rowIndex + 1
+                                        let end = min(chunks.count, start + 6)
+                                        if start < end {
+                                            let urls = chunks[start..<end].flatMap(\.items).compactMap(\.posterURL)
+                                            if !urls.isEmpty {
+                                                PosterImageCache.shared.prefetch(urls: urls)
+                                            }
+                                        }
+                                    }
                                 }
-                            }
                         }
 
                         if appState.hasMoreSelectedCollectionPages {

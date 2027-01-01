@@ -593,6 +593,12 @@ private final class VerticalScrollForwarder {
 
     func unregister(horizontal: NSScrollView) {
         entries.removeValue(forKey: ObjectIdentifier(horizontal))
+        entries = entries.filter { $0.value.horizontalSV != nil && $0.value.parentVerticalSV != nil }
+        if entries.isEmpty, let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+            self.route = .idle
+        }
     }
 }
 
@@ -628,6 +634,17 @@ final class HorizontalCarouselScrollController: ObservableObject {
         let state = boundsState()
         if arrowState.canScrollLeft != state.canLeft { arrowState.canScrollLeft = state.canLeft }
         if arrowState.canScrollRight != state.canRight { arrowState.canScrollRight = state.canRight }
+    }
+
+    func detach() {
+        if let old = scrollView {
+            VerticalScrollForwarder.shared.unregister(horizontal: old)
+            scrollView = nil
+        }
+        if let obs = endScrollObserver {
+            NotificationCenter.default.removeObserver(obs)
+            endScrollObserver = nil
+        }
     }
 
     func attach(to view: NSScrollView) {
@@ -730,6 +747,11 @@ private struct HorizontalScrollViewLocator: NSViewRepresentable {
                 controller?.attach(to: sv)
             }
         }
+        view.onDetachedFromWindow = { [weak controller] in
+            Task { @MainActor in
+                controller?.detach()
+            }
+        }
         return view
     }
 
@@ -739,6 +761,7 @@ private struct HorizontalScrollViewLocator: NSViewRepresentable {
 
     final class LocatorNSView: NSView {
         var onFoundScrollView: ((NSScrollView) -> Void)?
+        var onDetachedFromWindow: (() -> Void)?
         private weak var lastFound: NSScrollView?
 
         override func viewDidMoveToSuperview() {
@@ -748,7 +771,12 @@ private struct HorizontalScrollViewLocator: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            locateIfNeeded()
+            if window == nil {
+                lastFound = nil
+                onDetachedFromWindow?()
+            } else {
+                locateIfNeeded()
+            }
         }
 
         func locateIfNeeded() {

@@ -131,71 +131,40 @@ private struct WatchHistoryListContentView: View, Equatable {
         GeometryReader { scrollGeo in
         let viewportW = max(320, scrollGeo.size.width)
         ScrollView(.vertical, showsIndicators: true) {
-            VStack(alignment: .leading, spacing: 10) {
+            LazyVStack(alignment: .leading, spacing: 10) {
                 if !serverWatchHistory.isEmpty {
-                    let eagerHistoryCount = min(40, serverWatchHistory.count)
                     Text("Синхронизировано с серверов HDRezka (\(serverWatchHistory.count))")
                         .font(.system(size: 18, weight: .bold))
                         .foregroundStyle(palette.primaryText)
                         .padding(.top, 6)
                         .padding(.bottom, 4)
 
-                    // Первые 40 строк монтируются сразу в VStack (0 аллокаций при 120 Гц скролле)
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(serverWatchHistory.prefix(eagerHistoryCount)) { entry in
-                            ServerHistoryRowView(
-                                entry: entry,
-                                ratings: appState.ratingsByTitleId[entry.item.id] ?? entry.item.embeddedRatings,
-                                palette: palette,
-                                onOpenDetail: {
-                                    appState.openServerHistoryEntry(entry, autoPlay: false, enterFullscreen: false)
-                                },
-                                onOpenInBackgroundTab: {
-                                    appState.openInTab(entry.item, activate: false)
-                                },
-                                onRemove: {
-                                    appState.removeServerHistoryEntry(entry)
-                                },
-                                onContinueFullscreen: {
-                                    appState.openServerHistoryEntry(entry, autoPlay: true, enterFullscreen: true)
-                                }
-                            )
-                            .equatable()
-                        }
-                    }
-
-                    if serverWatchHistory.count > eagerHistoryCount {
-                        LazyVStack(alignment: .leading, spacing: 10) {
-                            ForEach(Array(serverWatchHistory.dropFirst(eagerHistoryCount).enumerated()), id: \.element.id) { offset, entry in
-                                let fullIndex = eagerHistoryCount + offset
-                                ServerHistoryRowView(
-                                    entry: entry,
-                                    ratings: appState.ratingsByTitleId[entry.item.id] ?? entry.item.embeddedRatings,
-                                    palette: palette,
-                                    onOpenDetail: {
-                                        appState.openServerHistoryEntry(entry, autoPlay: false, enterFullscreen: false)
-                                    },
-                                    onOpenInBackgroundTab: {
-                                        appState.openInTab(entry.item, activate: false)
-                                    },
-                                    onRemove: {
-                                        appState.removeServerHistoryEntry(entry)
-                                    },
-                                    onContinueFullscreen: {
-                                        appState.openServerHistoryEntry(entry, autoPlay: true, enterFullscreen: true)
-                                    }
-                                )
-                                .equatable()
-                                .onAppear {
-                                    // Упреждающий прогрев следующих 24 миниатюр (180px) в RAM до попадания в экран
-                                    if offset % 12 == 0 {
-                                        let start = fullIndex + 1
-                                        let end = min(serverWatchHistory.count, start + 24)
-                                        if start < end {
-                                            let nextURLs = serverWatchHistory[start..<end].compactMap(\.item.posterURL)
-                                            PosterImageCache.shared.prefetch(urls: nextURLs, maxPixelSize: 180)
-                                        }
-                                    }
+                    ForEach(Array(serverWatchHistory.enumerated()), id: \.element.id) { fullIndex, entry in
+                        ServerHistoryRowView(
+                            entry: entry,
+                            ratings: appState.ratingsByTitleId[entry.item.id] ?? entry.item.embeddedRatings,
+                            palette: palette,
+                            onOpenDetail: {
+                                appState.openServerHistoryEntry(entry, autoPlay: false, enterFullscreen: false)
+                            },
+                            onOpenInBackgroundTab: {
+                                appState.openInTab(entry.item, activate: false)
+                            },
+                            onRemove: {
+                                appState.removeServerHistoryEntry(entry)
+                            },
+                            onContinueFullscreen: {
+                                appState.openServerHistoryEntry(entry, autoPlay: true, enterFullscreen: true)
+                            }
+                        )
+                        .equatable()
+                        .onAppear {
+                            if fullIndex % 10 == 0 {
+                                let start = fullIndex + 1
+                                let end = min(serverWatchHistory.count, start + 30)
+                                if start < end {
+                                    let nextURLs = serverWatchHistory[start..<end].compactMap(\.item.posterURL)
+                                    PosterImageCache.shared.prefetch(urls: nextURLs, maxPixelSize: 180)
                                 }
                             }
                         }
@@ -209,23 +178,21 @@ private struct WatchHistoryListContentView: View, Equatable {
                         .padding(.top, serverWatchHistory.isEmpty ? 6 : 16)
                         .padding(.bottom, 4)
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(continueWatching) { record in
-                            LocalProgressRowView(
-                                record: record,
-                                palette: palette,
-                                onOpenDetail: {
-                                    appState.resumeProgress(record, autoPlay: false, enterFullscreen: false)
-                                },
-                                onRemove: {
-                                    appState.removeLocalContinueWatching(record)
-                                },
-                                onContinueFullscreen: {
-                                    appState.resumeProgress(record, autoPlay: true, enterFullscreen: true)
-                                }
-                            )
-                            .equatable()
-                        }
+                    ForEach(continueWatching) { record in
+                        LocalProgressRowView(
+                            record: record,
+                            palette: palette,
+                            onOpenDetail: {
+                                appState.resumeProgress(record, autoPlay: false, enterFullscreen: false)
+                            },
+                            onRemove: {
+                                appState.removeLocalContinueWatching(record)
+                            },
+                            onContinueFullscreen: {
+                                appState.resumeProgress(record, autoPlay: true, enterFullscreen: true)
+                            }
+                        )
+                        .equatable()
                     }
                 }
 

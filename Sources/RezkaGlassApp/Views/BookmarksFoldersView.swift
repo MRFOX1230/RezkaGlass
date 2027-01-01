@@ -281,19 +281,19 @@ private struct BookmarksFoldersContentView: View, Equatable {
                                 }
                             }
                             .onAppear {
-                                if rowIndex % 3 == 0 {
+                                if rowIndex % 2 == 0 {
                                     let prefetchStart = rowIndex + 1
-                                    let prefetchEnd = min(rowChunks.count, prefetchStart + 2)
+                                    let prefetchEnd = min(rowChunks.count, prefetchStart + 6)
                                     if prefetchStart < prefetchEnd {
                                         let urls = rowChunks[prefetchStart..<prefetchEnd]
                                             .flatMap(\.items)
                                             .compactMap(\.posterURL)
                                         if !urls.isEmpty {
-                                            PosterImageCache.shared.prefetch(urls: urls, maxPixelSize: 720)
+                                            PosterImageCache.shared.prefetch(urls: urls)
                                         }
                                     }
                                 }
-                                if rowIndex >= max(0, rowChunks.count - 2) && appState.hasMoreBookmarkPages && !appState.isLoadingMoreBookmarks {
+                                if rowIndex >= max(0, rowChunks.count - 3) && appState.hasMoreBookmarkPages && !appState.isLoadingMoreBookmarks {
                                     Task { await appState.loadMoreBookmarks() }
                                 }
                             }

@@ -39,19 +39,31 @@ struct MediaCardView: View, Equatable {
             && lhs.palette.isDark == rhs.palette.isDark
     }
 
+    private var subtitleLine: String {
+        var parts: [String] = []
+        parts.reserveCapacity(3)
+        if let year = item.year {
+            parts.append(String(year))
+        }
+        if let country = item.country, !country.isEmpty {
+            parts.append(country)
+        }
+        if let firstGenre = item.genres.first, !firstGenre.isEmpty {
+            parts.append(firstGenre)
+        }
+        return parts.joined(separator: " · ")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Group {
-                if let fixedH = fixedPosterHeight {
-                    posterCardContent
-                        .frame(maxWidth: .infinity)
-                        .frame(height: fixedH)
-                        .clipped()
-                } else {
-                    Color.clear
-                        .aspectRatio(2.0 / 3.0, contentMode: .fit)
-                        .overlay { posterCardContent }
-                }
+            if let fixedH = fixedPosterHeight {
+                posterCardContent
+                    .frame(maxWidth: .infinity)
+                    .frame(height: fixedH)
+            } else {
+                Color.clear
+                    .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                    .overlay { posterCardContent }
             }
 
             VStack(alignment: .leading, spacing: 3) {
@@ -61,20 +73,13 @@ struct MediaCardView: View, Equatable {
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
 
-                HStack(spacing: 4) {
-                    if let year = item.year {
-                        Text(String(year))
-                    }
-                    if let country = item.country {
-                        Text("· \(country)")
-                    }
-                    if let firstGenre = item.genres.first {
-                        Text("· \(firstGenre)")
-                    }
+                let sub = subtitleLine
+                if !sub.isEmpty {
+                    Text(sub)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(palette.secondaryText)
+                        .lineLimit(1)
                 }
-                .font(.system(size: 12.5))
-                .foregroundStyle(palette.secondaryText)
-                .lineLimit(1)
             }
             .frame(height: 54, alignment: .topLeading)
         }

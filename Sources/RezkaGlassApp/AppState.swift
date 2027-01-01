@@ -98,6 +98,7 @@ public final class AppState: ObservableObject {
     private var siteSeriesUpdates: [SeriesUpdateItem] = []
     private var seenSeriesUpdateIds: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "rezka.seenSeriesUpdateIds") ?? [])
     @Published public var ratingsByTitleId: [String: RatingPair] = [:]
+    @Published public private(set) var ratingsVersion: Int = 0
 
     // Стартовый экран входа (при первом запуске или по запросу) и встроенный WKWebView антибота
     @Published public var showFirstLaunchAuth: Bool = false
@@ -209,8 +210,8 @@ public final class AppState: ObservableObject {
 
     private var detailCache: [String: MediaDetail] = [:]
     private var reactionKeysCache: [String: Set<String>] = [:]
-    private static let detailDiskQueue = DispatchQueue(label: "com.rezkaglass.detailcache.io", qos: .utility)
-    private static let detailCacheDir: URL = {
+    nonisolated private static let detailDiskQueue = DispatchQueue(label: "com.rezkaglass.detailcache.io", qos: .utility)
+    nonisolated private static let detailCacheDir: URL = {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
         let dir = caches.appendingPathComponent("RezkaGlass/Details", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -246,6 +247,7 @@ public final class AppState: ObservableObject {
     private var lastSeriesUpdatesFetchedAt: Date = .distantPast
     private var cancellables: Set<AnyCancellable> = []
     private var searchDebounceTask: Task<Void, Never>?
+    private var suppressNextActiveTabAutoRehydrate: Bool = false
 
     public init() {
         var loadedConfig = AppConfig.load()
@@ -556,7 +558,11 @@ public final class AppState: ObservableObject {
                        !self.isPiPMode && self.player.isPlaying {
                         self.player.setPaused(true)
                     }
-                    self.rehydrateActiveTab(session)
+                    if self.suppressNextActiveTabAutoRehydrate {
+                        self.suppressNextActiveTabAutoRehydrate = false
+                    } else {
+                        self.rehydrateActiveTab(session)
+                    }
                 }
             }
             .store(in: &cancellables)
@@ -1831,25 +1837,26 @@ public final class AppState: ObservableObject {
         commentsLoadTask?.cancel()
         commentsLoadTask = nil
         commentsLoadToken = UUID()
-        isLoadingCommentsInitial = false
-        isLoadingMoreComments = false
+        if isLoadingCommentsInitial { isLoadingCommentsInitial = false }
+        if isLoadingMoreComments { isLoadingMoreComments = false }
         if resetPagination {
-            commentsNextPage = 2
-            hasMoreComments = false
+            if commentsNextPage != 2 { commentsNextPage = 2 }
+            if hasMoreComments { hasMoreComments = false }
         }
     }
 
     public func loadInitialReviewsIfNeeded(for detail: MediaDetail) {
         guard detail.reviews.isEmpty else {
             cancelPendingCommentsLoad(resetPagination: false)
-            self.commentsNextPage = 2
-            self.hasMoreComments = detail.commentsTotalCount > detail.reviews.count
+            if self.commentsNextPage != 2 { self.commentsNextPage = 2 }
+            let nextHasMore = detail.commentsTotalCount > detail.reviews.count
+            if self.hasMoreComments != nextHasMore { self.hasMoreComments = nextHasMore }
             return
         }
         let targetId = detail.item.id
         cancelPendingCommentsLoad(resetPagination: true)
         let token = commentsLoadToken
-        isLoadingCommentsInitial = true
+        if !isLoadingCommentsInitial { isLoadingCommentsInitial = true }
         commentsLoadTask = Task { [weak self] in
             guard let self else { return }
             defer {
@@ -1974,19 +1981,20 @@ public final class AppState: ObservableObject {
 
         let cacheKey = detail.imdbId ?? "title:\(detail.item.id)"
         if let cached = imdbRecommendationsCache[cacheKey], !cached.isEmpty {
-            imdbRecommendations = cached
-            imdbVerificationURL = nil
-            activeRecommendationBadge = cached.first?.id.hasPrefix("al-") == true ? "AniList" : "IMDb"
-            isLoadingIMDbRecommendations = false
+            if imdbRecommendations != cached { imdbRecommendations = cached }
+            if imdbVerificationURL != nil { imdbVerificationURL = nil }
+            let badge = cached.first?.id.hasPrefix("al-") == true ? "AniList" : "IMDb"
+            if activeRecommendationBadge != badge { activeRecommendationBadge = badge }
+            if isLoadingIMDbRecommendations { isLoadingIMDbRecommendations = false }
             return
         }
-        imdbRecommendations = []
-        imdbVerificationURL = nil
+        if !imdbRecommendations.isEmpty { imdbRecommendations = [] }
+        if imdbVerificationURL != nil { imdbVerificationURL = nil }
         let targetTitleId = detail.item.id
         let isAnime = detail.item.contentType == .anime
             || detail.item.title.contains("[ТВ")
             || (detail.item.country?.localizedCaseInsensitiveContains("Япония") == true)
-        isLoadingIMDbRecommendations = true
+        if !isLoadingIMDbRecommendations { isLoadingIMDbRecommendations = true }
 
         imdbRecsTask = Task { [weak self] in
             guard let self else { return }
@@ -2507,15 +2515,23 @@ public final class AppState: ObservableObject {
         }
     }
 
-    /// Единый набор ключей тайтла (ID HDRezka + русское название + все оригинальные названия через `/` и `|` + кэшированный `originalTitle` из `detailCache`),
-    /// чтобы лайки/дизлайки из рекомендаций IMDb/AniList и со страниц HDRezka всегда были единым целым без дубликатов.
+    /// Единый кэшируемый набор ключей тайтла (ID HDRezka + русское название + все оригинальные названия через `/` и `|` + кэшированный `originalTitle` из `detailCache`):
+    /// O(1) при повторных проверках во время 120 Гц скролла ленты (0 лишних regex/нормализаций на MainActor).
     private func allReactionKeys(for item: MediaItem) -> Set<String> {
+        let resolvedOriginal = item.originalTitle ?? detailCache[item.id]?.item.originalTitle
+        let cacheKey = "\(item.id)|\(item.title)|\(resolvedOriginal ?? "")|\(item.year ?? 0)"
+        if let cached = reactionKeysCache[cacheKey] {
+            return cached
+        }
         var keys: Set<String> = ["id:\(item.id)"]
         addTitleKeys(title: item.title, year: item.year, into: &keys)
-        let resolvedOriginal = item.originalTitle ?? detailCache[item.id]?.item.originalTitle
         if let orig = resolvedOriginal, !orig.isEmpty {
             addTitleKeys(title: orig, year: item.year, into: &keys)
         }
+        if reactionKeysCache.count > 2500 {
+            reactionKeysCache.removeAll(keepingCapacity: true)
+        }
+        reactionKeysCache[cacheKey] = keys
         return keys
     }
 
@@ -3241,12 +3257,35 @@ public final class AppState: ObservableObject {
 
     public func markEpisodeWatched(titleId: String, season: Int, episode: Int, watched: Bool) {
         let key = "\(titleId)|s\(season)e\(episode)"
+        let changed: Bool
         if watched {
-            watchedEpisodeKeys.insert(key)
+            changed = watchedEpisodeKeys.insert(key).inserted
         } else {
-            watchedEpisodeKeys.remove(key)
+            changed = (watchedEpisodeKeys.remove(key) != nil)
         }
-        UserDefaults.standard.set(Array(watchedEpisodeKeys), forKey: "rezka.watchedEpisodes")
+        guard changed else { return }
+        persistWatchedEpisodesAsync()
+    }
+
+    private func markEpisodesWatchedBatch(titleId: String, episodes: [(season: Int, episode: Int)]) {
+        guard !episodes.isEmpty else { return }
+        var missing: Set<String> = []
+        for ep in episodes {
+            let key = "\(titleId)|s\(ep.season)e\(ep.episode)"
+            if !watchedEpisodeKeys.contains(key) {
+                missing.insert(key)
+            }
+        }
+        guard !missing.isEmpty else { return }
+        watchedEpisodeKeys.formUnion(missing)
+        persistWatchedEpisodesAsync()
+    }
+
+    private func persistWatchedEpisodesAsync() {
+        let snapshot = Array(watchedEpisodeKeys)
+        Self.detailDiskQueue.async {
+            UserDefaults.standard.set(snapshot, forKey: "rezka.watchedEpisodes")
+        }
     }
 
     // MARK: - Каталог, поиск и обновления
@@ -3295,6 +3334,10 @@ public final class AppState: ObservableObject {
             guard !Task.isCancelled else { return }
             self.catalogItems = pageResult.items
             self.hasMoreCatalogPages = pageResult.hasMore
+            if self.catalogPageCache.count >= 20,
+               let oldestKey = self.catalogPageCache.min(by: { $0.value.cachedAt < $1.value.cachedAt })?.key {
+                self.catalogPageCache.removeValue(forKey: oldestKey)
+            }
             self.catalogPageCache[cacheKey] = (pageResult.items, pageResult.hasMore, Date())
             self.antiBotChallengeURL = nil
             self.statusBanner = nil
@@ -3628,10 +3671,21 @@ public final class AppState: ObservableObject {
         let session = tabManager.open(
             item: entry.item,
             preferredQuality: config.player.preferredQuality,
-            activate: true
+            activate: false
         )
         let targetSeason = entry.season ?? session.season
         let targetEpisode = entry.episode ?? session.episode
+        tabManager.updatePlaybackState(
+            tabID: session.id,
+            timestamp: 0,
+            dubbingName: entry.dubbingName,
+            season: targetSeason,
+            episode: targetEpisode,
+            persistToDisk: false
+        )
+        suppressNextActiveTabAutoRehydrate = true
+        tabManager.selectTab(id: session.id)
+        suppressNextActiveTabAutoRehydrate = false
         if enterFullscreen {
             enterPlayerFullscreen()
         }
@@ -3808,20 +3862,64 @@ public final class AppState: ObservableObject {
     }
 
     private func enrichRatingsInBackground(for items: [MediaItem]) {
+        guard !items.isEmpty else { return }
+        var immediateChanged = false
+        var remoteCandidates: [MediaItem] = []
+        for item in items {
+            if let embedded = item.embeddedRatings, !embedded.isEmpty {
+                if ratingsByTitleId[item.id] != embedded {
+                    ratingsByTitleId[item.id] = embedded
+                    immediateChanged = true
+                }
+            } else if ratingsByTitleId[item.id] == nil {
+                remoteCandidates.append(item)
+            }
+        }
+        if immediateChanged {
+            pruneRatingsCacheIfNeeded()
+            ratingsVersion &+= 1
+        }
+
+        // Тайтлы со встроенным рейтингом сохраняем в SQLite тихо в фоне без повторного обновления UI
+        let embeddedItems = items.filter { $0.embeddedRatings?.isEmpty == false }
+        if !embeddedItems.isEmpty {
+            Task.detached(priority: .background) { [ratingsService] in
+                for item in embeddedItems {
+                    if let emb = item.embeddedRatings {
+                        await ratingsService.ingestEmbeddedRating(emb, for: item)
+                    }
+                }
+            }
+        }
+
+        guard !remoteCandidates.isEmpty, config.ratings.enabled else { return }
         Task.detached(priority: .utility) { [ratingsService] in
-            let enriched = await ratingsService.enrichBatch(items)
+            let enriched = await ratingsService.enrichBatch(remoteCandidates)
             guard !enriched.isEmpty else { return }
             await MainActor.run {
-                var next = self.ratingsByTitleId
                 var changed = false
-                for (id, pair) in enriched where next[id] != pair {
-                    next[id] = pair
+                for (id, pair) in enriched where self.ratingsByTitleId[id] != pair {
+                    self.ratingsByTitleId[id] = pair
                     changed = true
                 }
                 if changed {
-                    self.ratingsByTitleId = next
+                    self.pruneRatingsCacheIfNeeded()
+                    self.ratingsVersion &+= 1
                 }
             }
+        }
+    }
+
+    private func pruneRatingsCacheIfNeeded() {
+        guard ratingsByTitleId.count > 2400 else { return }
+        var protectedIds = Set(catalogItems.map(\.id))
+        protectedIds.formUnion(newestItems.map(\.id))
+        protectedIds.formUnion(upcomingItems.map(\.id))
+        protectedIds.formUnion(bookmarks.map(\.id))
+        protectedIds.formUnion(tabManager.tabs.map(\.titleId))
+        for key in ratingsByTitleId.keys where !protectedIds.contains(key) {
+            ratingsByTitleId.removeValue(forKey: key)
+            if ratingsByTitleId.count <= 1800 { break }
         }
     }
 
@@ -3829,12 +3927,15 @@ public final class AppState: ObservableObject {
 
     public func openInTab(_ item: MediaItem, activate: Bool = true) {
         clearOfflineModeForTitle(titleId: item.id)
+        let prevActiveID = tabManager.activeTabID
         let session = tabManager.open(
             item: item,
             preferredQuality: config.player.preferredQuality,
             activate: activate
         )
-        if activate {
+        // Если activeTabID изменился, Combine-подписчик `$activeTabID` УЖЕ вызвал `rehydrateActiveTab(session)` ровно 1 раз.
+        // Вызываем вручную только при повторном открытии уже активной вкладки.
+        if activate && prevActiveID == session.id {
             rehydrateActiveTab(session)
         }
     }
@@ -3846,7 +3947,7 @@ public final class AppState: ObservableObject {
     ) {
         let item = record.toMediaItem()
         clearOfflineModeForTitle(titleId: item.id)
-        let session = tabManager.open(item: item, preferredQuality: config.player.preferredQuality, activate: true)
+        let session = tabManager.open(item: item, preferredQuality: config.player.preferredQuality, activate: false)
         let rollbackPos = record.resumePosition(rollbackSeconds: config.player.resumeRollbackSeconds)
         tabManager.updatePlaybackState(
             tabID: session.id,
@@ -3857,6 +3958,9 @@ public final class AppState: ObservableObject {
             season: record.season,
             episode: record.episode
         )
+        suppressNextActiveTabAutoRehydrate = true
+        tabManager.selectTab(id: session.id)
+        suppressNextActiveTabAutoRehydrate = false
         if enterFullscreen {
             enterPlayerFullscreen()
         }
@@ -3872,8 +3976,11 @@ public final class AppState: ObservableObject {
             pageURL: update.pageURL
         )
         clearOfflineModeForTitle(titleId: item.id)
-        let session = tabManager.open(item: item, preferredQuality: config.player.preferredQuality, activate: true)
+        let session = tabManager.open(item: item, preferredQuality: config.player.preferredQuality, activate: false)
         tabManager.updatePlaybackState(tabID: session.id, timestamp: 0, season: update.seasonNumber)
+        suppressNextActiveTabAutoRehydrate = true
+        tabManager.selectTab(id: session.id)
+        suppressNextActiveTabAutoRehydrate = false
         rehydrateActiveTab(tabManager.activeTab ?? session, autoPlay: false)
     }
 
@@ -4039,19 +4146,19 @@ public final class AppState: ObservableObject {
 
     private func pruneInMemoryTitleCaches() {
         let openTitleIDs = Set(tabManager.tabs.map(\.titleId))
-        if detailCache.count > 12 {
+        if detailCache.count > 72 {
             for key in detailCache.keys where !openTitleIDs.contains(key) {
                 detailCache.removeValue(forKey: key)
-                if detailCache.count <= 10 { break }
+                if detailCache.count <= 60 { break }
             }
         }
-        if imdbRecommendationsCache.count > 12 {
+        if imdbRecommendationsCache.count > 72 {
             for key in imdbRecommendationsCache.keys where !openTitleIDs.contains(key) {
                 imdbRecommendationsCache.removeValue(forKey: key)
-                if imdbRecommendationsCache.count <= 10 { break }
+                if imdbRecommendationsCache.count <= 60 { break }
             }
         }
-        if streamBundleCache.count > 16 {
+        if streamBundleCache.count > 32 {
             streamBundleCache.removeAll(keepingCapacity: true)
         }
     }
@@ -4182,7 +4289,18 @@ public final class AppState: ObservableObject {
             visibleSkipPromptID = nil
         }
 
-        let cachedDetail = detailCache[session.titleId]
+        let cachedDetail: MediaDetail? = {
+            if let mem = detailCache[session.titleId] {
+                return mem
+            }
+            // Мгновенное чтение (~0.25 мс с SSD) локального дискового кэша ДО показа скелетона —
+            // устраняет двойную перерисовку страницы и вспышку «Загрузка информации...» при переключении вкладок.
+            if let disk = Self.loadDetailFromDiskCache(titleId: session.titleId) {
+                detailCache[session.titleId] = disk
+                return disk
+            }
+            return nil
+        }()
 
         if autoPlay {
             player.prepareForTabSwitch(
@@ -4201,6 +4319,7 @@ public final class AppState: ObservableObject {
         triedFallbackURLs.removeAll()
 
         if let cached = cachedDetail {
+            if isLoadingDetail { isLoadingDetail = false }
             self.activeDetail = cached
             self.activeStreamBundle = cached.initialStream
             if session.posterURL == nil, let poster = cached.item.posterURL {
@@ -4262,27 +4381,18 @@ public final class AppState: ObservableObject {
                 }
             }
             do {
-                // Сначала проверяем локальный дисковый кэш на фоновом потоке (не блокируя Main Thread),
-                // и только при отсутствии кэша идём на зеркало HDRezka.
-                let diskCached = await Task.detached(priority: .userInitiated) {
-                    Self.loadDetailFromDiskCache(titleId: session.titleId)
-                }.value
+                let detail = try await catalogClient.fetchDetail(for: session.pageURL)
                 guard !Task.isCancelled, self.activeDetailLoadToken == loadToken else { return }
-                let detail: MediaDetail
-                if let diskCached {
-                    detail = diskCached
-                } else {
-                    detail = try await catalogClient.fetchDetail(for: session.pageURL)
-                    guard !Task.isCancelled, self.activeDetailLoadToken == loadToken else { return }
-                    Self.saveDetailToDiskCache(detail)
-                }
+                Self.saveDetailToDiskCache(detail)
                 self.detailCache[session.titleId] = detail
-                if let orig = detail.item.originalTitle, !orig.isEmpty {
-                    for part in orig.components(separatedBy: CharacterSet(charactersIn: "/|")) {
-                        self.linkIMDbTitleToRezkaItem(recTitle: part, rezkaItem: detail.item)
+                if !self.likedRecommendationKeys.isEmpty || !self.dismissedRecommendationKeys.isEmpty {
+                    if let orig = detail.item.originalTitle, !orig.isEmpty {
+                        for part in orig.components(separatedBy: CharacterSet(charactersIn: "/|")) {
+                            self.linkIMDbTitleToRezkaItem(recTitle: part, rezkaItem: detail.item)
+                        }
                     }
+                    self.linkIMDbTitleToRezkaItem(recTitle: detail.item.title, rezkaItem: detail.item)
                 }
-                self.linkIMDbTitleToRezkaItem(recTitle: detail.item.title, rezkaItem: detail.item)
                 // Синхронизируем офлайн-снимок ТОЛЬКО при реальном онлайн-открытии страницы тайтла
                 self.downloadManager.syncOnlineDetailMetadata(detail)
                 // Пассивно запоминаем imdbId открытого тайтла в дисковый кэш для мгновенного поиска рекомендаций IMDb
@@ -4307,7 +4417,10 @@ public final class AppState: ObservableObject {
                     year: detail.item.year
                 )
                 if let rating = detail.item.embeddedRatings {
-                    self.ratingsByTitleId[session.titleId] = rating
+                    if self.ratingsByTitleId[session.titleId] != rating {
+                        self.ratingsByTitleId[session.titleId] = rating
+                        self.ratingsVersion &+= 1
+                    }
                     await ratingsService.ingestEmbeddedRating(rating, for: detail.item)
                 }
                 if self.tabManager.activeTabID == session.id {
@@ -4316,9 +4429,10 @@ public final class AppState: ObservableObject {
                     if detail.isPremiumAccountDetected {
                         self.isPremiumAccount = true
                     }
-                    for row in detail.releasedEpisodes where row.isWatchedOnServer {
-                        self.markEpisodeWatched(titleId: detail.item.id, season: row.season, episode: row.episode, watched: true)
-                    }
+                    let serverWatched = detail.releasedEpisodes
+                        .filter(\.isWatchedOnServer)
+                        .map { (season: $0.season, episode: $0.episode) }
+                    self.markEpisodesWatchedBatch(titleId: detail.item.id, episodes: serverWatched)
                     self.loadInitialReviewsIfNeeded(for: detail)
                     self.loadIMDbRecommendations(for: detail)
 

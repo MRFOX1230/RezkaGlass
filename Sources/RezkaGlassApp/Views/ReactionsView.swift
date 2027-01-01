@@ -122,46 +122,33 @@ private struct ReactionsContentView: View, Equatable {
                     let cardW = floor(max(100, (contentW - cardSpacing * CGFloat(gridColumnCount - 1)) / CGFloat(gridColumnCount)))
                     let computedPosterH = round(cardW * 1.5)
                     let rowHeight = computedPosterH + 63
-                    let eagerCount = min(18, rowChunks.count)
                     ScrollView(.vertical, showsIndicators: true) {
-                        VStack(alignment: .leading, spacing: 16) {
-                            // Первые 18 рядов (до 108 карточек) монтируются сразу в VStack без пересоздания при 120 Гц скролле
-                            VStack(alignment: .leading, spacing: 16) {
-                                ForEach(rowChunks.prefix(eagerCount), id: \.id) { chunk in
-                                    ReactionChunkRowView(
-                                        isActive: isActive,
-                                        chunkID: chunk.id,
-                                        items: chunk.items,
-                                        gridColumnCount: gridColumnCount,
-                                        isLikedTab: selectedTab == .liked,
-                                        cardWidth: cardW,
-                                        posterHeight: computedPosterH,
-                                        reactionsVersion: reactionsVersion,
-                                        palette: palette,
-                                        appState: appState
-                                    )
-                                    .equatable()
-                                    .frame(width: contentW, height: rowHeight, alignment: .topLeading)
-                                }
-                            }
-
-                            if rowChunks.count > eagerCount {
-                                LazyVStack(alignment: .leading, spacing: 16) {
-                                    ForEach(rowChunks.dropFirst(eagerCount), id: \.id) { chunk in
-                                        ReactionChunkRowView(
-                                            isActive: isActive,
-                                            chunkID: chunk.id,
-                                            items: chunk.items,
-                                            gridColumnCount: gridColumnCount,
-                                            isLikedTab: selectedTab == .liked,
-                                            cardWidth: cardW,
-                                            posterHeight: computedPosterH,
-                                            reactionsVersion: reactionsVersion,
-                                            palette: palette,
-                                            appState: appState
-                                        )
-                                        .equatable()
-                                        .frame(width: contentW, height: rowHeight, alignment: .topLeading)
+                        LazyVStack(alignment: .leading, spacing: 16) {
+                            ForEach(Array(rowChunks.enumerated()), id: \.element.id) { rowIndex, chunk in
+                                ReactionChunkRowView(
+                                    isActive: isActive,
+                                    chunkID: chunk.id,
+                                    items: chunk.items,
+                                    gridColumnCount: gridColumnCount,
+                                    isLikedTab: selectedTab == .liked,
+                                    cardWidth: cardW,
+                                    posterHeight: computedPosterH,
+                                    reactionsVersion: reactionsVersion,
+                                    palette: palette,
+                                    appState: appState
+                                )
+                                .equatable()
+                                .frame(width: contentW, height: rowHeight, alignment: .topLeading)
+                                .onAppear {
+                                    if rowIndex % 2 == 0 {
+                                        let start = rowIndex + 1
+                                        let end = min(rowChunks.count, start + 6)
+                                        if start < end {
+                                            let urls = rowChunks[start..<end].flatMap(\.items).compactMap(\.posterURL)
+                                            if !urls.isEmpty {
+                                                PosterImageCache.shared.prefetch(urls: urls)
+                                            }
+                                        }
                                     }
                                 }
                             }

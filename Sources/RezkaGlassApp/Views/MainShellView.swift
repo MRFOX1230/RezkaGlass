@@ -329,7 +329,10 @@ struct MainShellView: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var tabManager: TabManager
-    @LocalState private var visitedSections: Set<SidebarSection> = [.home]
+    /// Удерживаем в памяти «Главную» + максимум 1 последний посещённый вторичный раздел (LRU):
+    /// возврат из вкладки сериала в текущий раздел (Закладки, История, Подборки и т.д.) мгновенный и сохраняет позицию скролла,
+    /// но за часы работы в окне не накапливаются тысячи скрытых `NSView` и `CALayer` от всех 8 разделов одновременно.
+    @LocalState private var warmSecondarySection: SidebarSection? = nil
 
     private var activePalette: ThemePalette {
         switch appState.config.appearance.themeMode {
@@ -393,10 +396,15 @@ struct MainShellView: View {
                         ZStack {
                             canvasBG.ignoresSafeArea()
 
-                            // Все посещённые разделы (Главная, История, Закладки, Обновления, Оценки, Загрузки, Настройки)
-                            // лениво прогреваются при первом входе и остаются в памяти в ZStack:
-                            // переключение между любыми разделами занимает <1 кадра и сохраняет позицию скролла!
+                            // «Главная» и текущий/последний активный раздел остаются прогретыми в ZStack
+                            // (мгновенный возврат из вкладок плеера с сохранением позиции скролла без накопления тысяч скрытых слоёв всех разделов).
                             let activeSection: SidebarSection? = (tabManager.activeTabID == nil) ? appState.selectedSection : nil
+                            let keptSecondary: SidebarSection? = {
+                                if appState.selectedSection != .home && appState.selectedSection != .settings {
+                                    return appState.selectedSection
+                                }
+                                return warmSecondarySection
+                            }()
 
                             CatalogGridView(
                                 title: appState.filter.contentType?.displayName ?? "Главная",
@@ -411,7 +419,7 @@ struct MainShellView: View {
                             .disabled(activeSection != .home)
                             .zIndex(activeSection == .home ? 2 : 0)
 
-                            if visitedSections.contains(.collections) {
+                            if keptSecondary == .collections {
                                 CollectionsView(isActive: activeSection == .collections)
                                     .background(canvasBG)
                                     .opacity(activeSection == .collections ? 1 : 0)
@@ -420,7 +428,7 @@ struct MainShellView: View {
                                     .zIndex(activeSection == .collections ? 2 : 0)
                             }
 
-                            if visitedSections.contains(.updates) {
+                            if keptSecondary == .updates {
                                 LatestUpdatesView(isActive: activeSection == .updates)
                                     .background(canvasBG)
                                     .opacity(activeSection == .updates ? 1 : 0)
@@ -429,7 +437,7 @@ struct MainShellView: View {
                                     .zIndex(activeSection == .updates ? 2 : 0)
                             }
 
-                            if visitedSections.contains(.bookmarks) {
+                            if keptSecondary == .bookmarks {
                                 BookmarksFoldersView(isActive: activeSection == .bookmarks)
                                     .background(canvasBG)
                                     .opacity(activeSection == .bookmarks ? 1 : 0)
@@ -438,7 +446,7 @@ struct MainShellView: View {
                                     .zIndex(activeSection == .bookmarks ? 2 : 0)
                             }
 
-                            if visitedSections.contains(.history) {
+                            if keptSecondary == .history {
                                 WatchHistoryView(isActive: activeSection == .history)
                                     .background(canvasBG)
                                     .opacity(activeSection == .history ? 1 : 0)
@@ -447,7 +455,7 @@ struct MainShellView: View {
                                     .zIndex(activeSection == .history ? 2 : 0)
                             }
 
-                            if visitedSections.contains(.reactions) {
+                            if keptSecondary == .reactions {
                                 ReactionsView(isActive: activeSection == .reactions)
                                     .background(canvasBG)
                                     .opacity(activeSection == .reactions ? 1 : 0)
@@ -456,7 +464,7 @@ struct MainShellView: View {
                                     .zIndex(activeSection == .reactions ? 2 : 0)
                             }
 
-                            if visitedSections.contains(.downloads) {
+                            if keptSecondary == .downloads {
                                 DownloadsView(isActive: activeSection == .downloads)
                                     .background(canvasBG)
                                     .opacity(activeSection == .downloads ? 1 : 0)
@@ -465,13 +473,10 @@ struct MainShellView: View {
                                     .zIndex(activeSection == .downloads ? 2 : 0)
                             }
 
-                            if visitedSections.contains(.settings) {
+                            if activeSection == .settings {
                                 SettingsView()
                                     .background(canvasBG)
-                                    .opacity(activeSection == .settings ? 1 : 0)
-                                    .allowsHitTesting(activeSection == .settings)
-                                    .disabled(activeSection != .settings)
-                                    .zIndex(activeSection == .settings ? 2 : 0)
+                                    .zIndex(2)
                             }
 
                             if tabManager.activeTabID != nil {
@@ -481,8 +486,8 @@ struct MainShellView: View {
                             }
                         }
                         .onChange(of: appState.selectedSection) { _, newSection in
-                            if !visitedSections.contains(newSection) {
-                                visitedSections.insert(newSection)
+                            if newSection != .home && newSection != .settings {
+                                warmSecondarySection = newSection
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)

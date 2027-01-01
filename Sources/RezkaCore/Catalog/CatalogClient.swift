@@ -59,34 +59,85 @@ public enum CatalogClientError: Error, LocalizedError, Equatable {
     }
 }
 
+/// Приоритет запроса внутри строго последовательной очереди (`limit = 1`):
+/// пользовательское открытие вкладки и запуск потока идут впереди фоновых комментариев и синка прогресса.
+public enum RequestPriority: Int, Comparable, Sendable {
+    case low = 0
+    case normal = 1
+    case high = 2
+
+    public static func < (lhs: RequestPriority, rhs: RequestPriority) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+}
+
 /// Строго последовательный ограничитель HTTP-запросов к зеркалу HDRezka (по умолчанию 1 одновременно),
 /// чтобы поведение клиента было неотличимо от обычной навигации человека в браузере.
+/// Поддерживает приоритеты и мгновенное удаление отменённых ожидающих задач (например, при быстром переключении вкладок).
 private actor NetworkRequestGate {
+    private struct Waiter {
+        let id: UUID
+        let priority: RequestPriority
+        let continuation: CheckedContinuation<Void, Error>
+    }
+
     private let limit: Int
     private var running: Int = 0
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var waiters: [Waiter] = []
 
     init(limit: Int = 1) {
         self.limit = limit
     }
 
-    func acquire() async {
+    func acquire(priority: RequestPriority = .normal) async throws {
+        try Task.checkCancellation()
         if running < limit {
             running += 1
             return
         }
-        await withCheckedContinuation { continuation in
-            waiters.append(continuation)
+        let waiterID = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if running < limit {
+                    running += 1
+                    continuation.resume()
+                    return
+                }
+                waiters.append(Waiter(id: waiterID, priority: priority, continuation: continuation))
+            }
+        } onCancel: {
+            Task {
+                await self.cancelWaiter(id: waiterID)
+            }
+        }
+    }
+
+    private func cancelWaiter(id: UUID) {
+        if let idx = waiters.firstIndex(where: { $0.id == id }) {
+            let removed = waiters.remove(at: idx)
+            removed.continuation.resume(throwing: CancellationError())
         }
     }
 
     func release() {
-        if !waiters.isEmpty {
-            let next = waiters.removeFirst()
-            next.resume()
-        } else {
+        guard !waiters.isEmpty else {
             running = max(0, running - 1)
+            return
         }
+        var bestIndex = 0
+        var bestPriority = waiters[0].priority
+        for idx in 1..<waiters.count {
+            if waiters[idx].priority > bestPriority {
+                bestPriority = waiters[idx].priority
+                bestIndex = idx
+            }
+        }
+        let next = waiters.remove(at: bestIndex)
+        next.continuation.resume()
     }
 }
 
@@ -810,7 +861,7 @@ public actor CatalogClient {
         request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
         request.httpBody = "id=\(urlEncode(postId))".data(using: .utf8)
 
-        let (data, _) = try await performGated(request, retryGETOnTimeout: false)
+        let (data, _) = try await performGated(request, retryGETOnTimeout: false, priority: .high)
         guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               (json["success"] as? Bool) == true,
               let code = json["code"] as? String else {
@@ -881,7 +932,7 @@ public actor CatalogClient {
         request.timeoutInterval = min(config.requestTimeoutSeconds, 10)
         request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
 
-        let (data, _) = try await performGated(request, retryGETOnTimeout: false)
+        let (data, _) = try await performGated(request, retryGETOnTimeout: false, priority: .low)
         guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             return ([], false)
         }
@@ -920,7 +971,7 @@ public actor CatalogClient {
         request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
         request.httpBody = "id=\(urlEncode(postId))&is_touch=1".data(using: .utf8)
 
-        let (data, response) = try await performGated(request, retryGETOnTimeout: true)
+        let (data, response) = try await performGated(request, retryGETOnTimeout: true, priority: .high)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             return nil
         }
@@ -967,7 +1018,7 @@ public actor CatalogClient {
     // MARK: - Detail, Streams & Progress Sync
 
     public func fetchDetail(for pageURL: URL) async throws -> MediaDetail {
-        let html = try await fetchHTML(url: pageURL)
+        let html = try await fetchHTML(url: pageURL, priority: .high)
         return HDRezkaHTMLParser.parseDetailPage(from: html, pageURL: pageURL, baseURL: config.resolvedBaseURL)
     }
 
@@ -1153,7 +1204,7 @@ public actor CatalogClient {
             .joined(separator: "&")
             .data(using: .utf8)
 
-        let (data, response) = try await performGated(request, retryGETOnTimeout: false)
+        let (data, response) = try await performGated(request, retryGETOnTimeout: false, priority: .high)
         guard let http = response as? HTTPURLResponse else {
             throw CatalogClientError.networkFailure("Пустой ответ от сервера")
         }
@@ -1194,7 +1245,7 @@ public actor CatalogClient {
         ].joined(separator: "&")
         request.httpBody = body.data(using: .utf8)
 
-        let (_, response) = try await performGated(request, retryGETOnTimeout: false)
+        let (_, response) = try await performGated(request, retryGETOnTimeout: false, priority: .low)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw CatalogClientError.httpStatus((response as? HTTPURLResponse)?.statusCode ?? 0)
         }
@@ -1202,14 +1253,18 @@ public actor CatalogClient {
 
     // MARK: - Networking
 
-    private func performGated(_ request: URLRequest, retryGETOnTimeout: Bool = true) async throws -> (Data, URLResponse) {
+    private func performGated(
+        _ request: URLRequest,
+        retryGETOnTimeout: Bool = true,
+        priority: RequestPriority = .normal
+    ) async throws -> (Data, URLResponse) {
         if Task.isCancelled {
             throw CancellationError()
         }
         if let blockedUntil = accessBlockedUntil, blockedUntil > Date() {
             throw CatalogClientError.antiBotChallenge(url: request.url ?? config.resolvedBaseURL)
         }
-        await requestGate.acquire()
+        try await requestGate.acquire(priority: priority)
         if Task.isCancelled {
             await requestGate.release()
             throw CancellationError()
@@ -1255,9 +1310,9 @@ public actor CatalogClient {
         }
     }
 
-    private func fetchHTML(url: URL) async throws -> String {
+    private func fetchHTML(url: URL, priority: RequestPriority = .normal) async throws -> String {
         let request = makeRequest(url: url, method: "GET")
-        let (data, response) = try await performGated(request, retryGETOnTimeout: true)
+        let (data, response) = try await performGated(request, retryGETOnTimeout: true, priority: priority)
         guard let http = response as? HTTPURLResponse else {
             throw CatalogClientError.networkFailure("Ответ не является HTTP")
         }
