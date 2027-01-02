@@ -860,6 +860,33 @@ public struct MediaDetail: Codable, Hashable, Sendable {
         self.genreSlugs = genreSlugs
     }
 
+    /// Тайтл ещё не вышел в прокат/эфир: зеркало может держать страницу-анонс без потоков.
+    /// Такое состояние показываем пользователю спокойной карточкой «релиз ещё не состоялся», а не ошибкой загрузки.
+    public var isUnreleased: Bool {
+        let markers = [
+            "анонс",
+            "скоро",
+            "ожидается",
+            "ожидание",
+            "не вышел",
+            "ещё не",
+            "еще не",
+            "выйдет",
+            "появится",
+            "состоится премьера",
+            "tba",
+            "to be announced"
+        ]
+        let texts = [statusText, releaseDateText, slogan].compactMap { $0?.lowercased() }
+        if texts.contains(where: { text in markers.contains { text.contains($0) } }) {
+            return true
+        }
+        if let year = item.year, year > Calendar.current.component(.year, from: Date()) {
+            return initialStream == nil && seasons.isEmpty && releasedEpisodes.isEmpty
+        }
+        return false
+    }
+
     public func nextEpisode(afterSeason season: Int, episode: Int) -> EpisodeInfo? {
         guard let seasonIndex = seasons.firstIndex(where: { $0.number == season }) else {
             return nil

@@ -59,7 +59,10 @@ final class AppleNeuralFrameGen {
         VTFrameRateConversionConfiguration.isSupported
     }
 
-    private static let inputRingCount = 5
+    // 8 слотов вместо 5: глубина кольца обязана превышать худшую задержку VTFrameProcessor (~40–45 мс на 1080p).
+    // При 5 слотах на 120 Гц кольцо замыкалось за ~41 мс, и mpv успевал перезаписать входной слот,
+    // который ANE ещё читал — на экран попадал «мусорный» кадр (вплоть до сплошной синей плоскости).
+    private static let inputRingCount = 8
 
     private let sessionQueue = DispatchQueue(label: "com.rezkaglass.neural.session", qos: .userInitiated)
     private let stateLock = NSLock()
@@ -476,10 +479,15 @@ final class AppleNeuralFrameGen {
 
         stateLock.lock()
         let activeDisplay = pairSlots[displayPairIndex]
+        let currentPairGeneration = pairGenerationCounter
         stateLock.unlock()
 
         let interval = effectiveFrameInterval()
-        let hasReadyDisplayPair = activeDisplay.isPopulated && lastFrameTimestamp > 0
+        // ML-выходы валидны, только если принадлежат текущей display-паре (`generation == counter - 1`).
+        // После сброса таймлайна/перемотки или отложенной задачи в соседний слот устаревшие выходы
+        // нельзя показывать: они могли быть записаны ANE параллельно с blit-ем — отсюда «мусорные» кадры.
+        let isDisplayPairFresh = activeDisplay.generation &+ 1 == currentPairGeneration
+        let hasReadyDisplayPair = activeDisplay.isPopulated && lastFrameTimestamp > 0 && isDisplayPairFresh
         let raw = hasReadyDisplayPair
             ? Float((now - lastFrameTimestamp) / max(0.008, interval))
             : 0.0
@@ -872,6 +880,11 @@ final class AppleNeuralFrameGen {
             return nil
         }
 
+        // IOSurface/CVPixelBuffer не обнуляются при создании: если VTFrameProcessor или mpv не запишут
+        // кадр целиком, на экран может попасть «мусорный» цвет (в т.ч. сплошная синяя плоскость).
+        // Явно заполняем буфер чёрным, чтобы любой сбой отрисовки был безопасным, а не артефактным.
+        Self.clearPixelBufferToOpaqueBlack(pixelBuffer)
+
         var fbo: GLuint = 0
         glGenFramebuffers(1, &fbo)
         glBindFramebuffer(GLenum(GL_FRAMEBUFFER), fbo)
@@ -886,6 +899,15 @@ final class AppleNeuralFrameGen {
         }
 
         return IOSurfaceSlot(pixelBuffer: pixelBuffer, surface: ioSurface, tex: tex, fbo: fbo)
+    }
+
+    private static func clearPixelBufferToOpaqueBlack(_ pixelBuffer: CVPixelBuffer) {
+        let lockStatus = CVPixelBufferLockBaseAddress(pixelBuffer, [])
+        guard lockStatus == kCVReturnSuccess, let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return }
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        memset(base, 0, height * bytesPerRow)
+        CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
     }
 
     /// Полностью освобождает все привязанные `IOSurface`-текстуры, FBO, VAO, GLSL-шейдеры в текущем `CGLContextObj`

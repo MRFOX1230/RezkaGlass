@@ -2026,7 +2026,7 @@ private struct UnwatchedVideoPreviewOverlay: View {
             && !player.isPlaying
             && player.currentStreamURL == nil
             && knownTimestamp < 0.5
-            && appState.streamDiagnosis == nil
+            && (appState.streamDiagnosis?.kind == .unreleased || appState.streamDiagnosis == nil)
             && player.lastStreamError == nil
             && player.isLibMPVAvailable
     }
@@ -2190,48 +2190,77 @@ private struct PlayerDiagnosticsOverlayView: View {
         }
     }
 
+    @ViewBuilder
     private func diagnosticCard(_ diagnosis: StreamFailureDiagnosis) -> some View {
-        VStack(spacing: 12) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 30))
-                .foregroundStyle(.orange)
+        if diagnosis.kind == .unreleased {
+            VStack(spacing: 12) {
+                Image(systemName: "calendar.badge.clock")
+                    .font(.system(size: 30))
+                    .foregroundStyle(.cyan)
 
-            Text(diagnosis.title)
-                .font(.system(size: 16, weight: .bold))
-                .foregroundStyle(.white)
-                .multilineTextAlignment(.center)
+                Text(diagnosis.title)
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
 
-            Text(diagnosis.reasonDetail)
-                .font(.system(size: 13.5))
-                .foregroundStyle(.white.opacity(0.80))
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 480)
+                Text(diagnosis.reasonDetail)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(.white.opacity(0.80))
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 480)
 
-            HStack(spacing: 10) {
-                if let code = diagnosis.httpStatusCode {
-                    diagnosticChip("HTTP \(code)")
-                }
-                diagnosticChip("Зеркало: \(diagnosis.mirrorHost)")
-                diagnosticChip(diagnosis.hasSessionCookies ? "Cookies: есть" : "Cookies: отсутствуют")
-            }
-
-            HStack(spacing: 12) {
-                Button("Переоткрыть сессию в окне входа") {
-                    appState.presentWebAuth(forAntiBot: !diagnosis.hasSessionCookies)
+                Button("Проверить снова") {
+                    appState.retryActiveStream()
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.regular)
-
-                Button("Повторить загрузку") {
-                    appState.retryActiveStream()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
+                .padding(.top, 4)
             }
-            .padding(.top, 4)
+            .padding(24)
+            .liquidGlass(cornerRadius: 16, material: .hudWindow, tintOpacity: 0.16, forceDarkCinema: true)
+        } else {
+            VStack(spacing: 12) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 30))
+                    .foregroundStyle(.orange)
+
+                Text(diagnosis.title)
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+
+                Text(diagnosis.reasonDetail)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(.white.opacity(0.80))
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 480)
+
+                HStack(spacing: 10) {
+                    if let code = diagnosis.httpStatusCode {
+                        diagnosticChip("HTTP \(code)")
+                    }
+                    diagnosticChip("Зеркало: \(diagnosis.mirrorHost)")
+                    diagnosticChip(diagnosis.hasSessionCookies ? "Cookies: есть" : "Cookies: отсутствуют")
+                }
+
+                HStack(spacing: 12) {
+                    Button("Переоткрыть сессию в окне входа") {
+                        appState.presentWebAuth(forAntiBot: !diagnosis.hasSessionCookies)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
+
+                    Button("Повторить загрузку") {
+                        appState.retryActiveStream()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
+                }
+                .padding(.top, 4)
+            }
+            .padding(24)
+            .liquidGlass(cornerRadius: 16, material: .hudWindow, tintOpacity: 0.16, forceDarkCinema: true)
         }
-        .padding(24)
-        .liquidGlass(cornerRadius: 16, material: .hudWindow, tintOpacity: 0.16, forceDarkCinema: true)
     }
 
     private func diagnosticChip(_ text: String) -> some View {

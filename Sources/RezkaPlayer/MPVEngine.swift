@@ -472,8 +472,19 @@ public final class MPVEngine: ObservableObject {
             prevLayer.setDisplayLinkPlaying(false)
             prevLayer.setOpticalFlowMode(.off)
             prevLayer.teardownFrameGenResources()
-            prevLayer.renderContext = nil
-            prevLayer.sharedGLContext = nil
+            // Отвязываем старый слой от общего render context под CGL-локом: его CA-поток
+            // может находиться внутри `draw(inCGLContext:)` и не должен продолжать mpv_render_*
+            // вызовы параллельно с новым слоем. Два рендерщика на одном `mpv_render_context`
+            // ломают внутреннее состояние VO libmpv — источник «сплошных синих» кадров.
+            if let glCtx = sharedGLContext {
+                CGLLockContext(glCtx)
+                prevLayer.renderContext = nil
+                prevLayer.sharedGLContext = nil
+                CGLUnlockContext(glCtx)
+            } else {
+                prevLayer.renderContext = nil
+                prevLayer.sharedGLContext = nil
+            }
             prevLayer.sharedPixelFormat = nil
         }
 
@@ -484,6 +495,9 @@ public final class MPVEngine: ObservableObject {
         layer.setOpticalFlowMode(flowMode)
         layer.onFrameDrawn = { [weak self] in
             self?.recordDrawnFrame()
+        }
+        layer.onRenderDrawFailure = { [weak self] status, count in
+            self?.log("mpv_render_draw_gl: ошибка \(status) (\(count) подряд) — удерживаем последний валидный кадр")
         }
         self.activeGLLayer = layer
         syncLayerTiming()
@@ -504,8 +518,16 @@ public final class MPVEngine: ObservableObject {
         layer.setDisplayLinkPlaying(false)
         layer.setOpticalFlowMode(.off)
         layer.teardownFrameGenResources()
-        layer.renderContext = nil
-        layer.sharedGLContext = nil
+        // Снимаем привязку к mpv_render_context под CGL-локом — см. комментарий в `attachLayer`.
+        if let glCtx = sharedGLContext {
+            CGLLockContext(glCtx)
+            layer.renderContext = nil
+            layer.sharedGLContext = nil
+            CGLUnlockContext(glCtx)
+        } else {
+            layer.renderContext = nil
+            layer.sharedGLContext = nil
+        }
         layer.sharedPixelFormat = nil
         if activeGLLayer === layer {
             activeGLLayer = nil

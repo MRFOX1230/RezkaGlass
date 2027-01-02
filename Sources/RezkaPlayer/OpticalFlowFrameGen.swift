@@ -342,10 +342,27 @@ final class OpticalFlowFrameGen {
         (flowMedianFBO, flowMedianTex) = createColorFBO(width: flowWidth, height: flowHeight, internalFormat: GL_RGBA16F, format: GLenum(GL_RGBA), type: GLenum(GL_HALF_FLOAT))
         (flowGuidedFBO, flowGuidedTex) = createColorFBO(width: flowWidth, height: flowHeight, internalFormat: GL_RGBA16F, format: GLenum(GL_RGBA), type: GLenum(GL_HALF_FLOAT))
 
+        // Все FBO опросника стартуют с чёрного: до первого кадра mpv или при сбое пайплайна
+        // синтезатор не может показать uninitialized-текстуру (в т.ч. синюю плоскость).
+        clearFBOToBlack(fbo: fbos[0], width: w, height: h)
+        clearFBOToBlack(fbo: fbos[1], width: w, height: h)
+        clearFBOToBlack(fbo: flowRawFBO, width: flowWidth, height: flowHeight)
+        clearFBOToBlack(fbo: flowMedianFBO, width: flowWidth, height: flowHeight)
+        clearFBOToBlack(fbo: flowGuidedFBO, width: flowWidth, height: flowHeight)
+
         hasValidPair = false
         flowComputedForCurrentPair = false
         lastFrameTimestamp = 0
         return fbos[0] != 0 && fbos[1] != 0 && flowRawFBO != 0 && flowMedianFBO != 0 && flowGuidedFBO != 0
+    }
+
+    private func clearFBOToBlack(fbo: GLuint, width: Int32, height: Int32) {
+        guard fbo != 0 else { return }
+        glBindFramebuffer(GLenum(GL_FRAMEBUFFER), fbo)
+        glViewport(0, 0, width, height)
+        glClearColor(0, 0, 0, 1)
+        glClear(GLbitfield(GL_COLOR_BUFFER_BIT))
+        glBindFramebuffer(GLenum(GL_FRAMEBUFFER), 0)
     }
 
     private func createColorFBO(width: Int32, height: Int32, internalFormat: GLint, format: GLenum, type: GLenum) -> (GLuint, GLuint) {

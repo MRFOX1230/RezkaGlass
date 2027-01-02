@@ -16,6 +16,12 @@ public enum MirrorConnectionStatus: Equatable, Sendable {
 
 /// Структурированная диагностика причины `loading failed` при открытии видеопотока.
 public struct StreamFailureDiagnosis: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
+        case streamFailure
+        case unreleased
+    }
+
+    public let kind: Kind
     public let title: String
     public let reasonDetail: String
     public let httpStatusCode: Int?
@@ -27,8 +33,10 @@ public struct StreamFailureDiagnosis: Equatable, Sendable {
         reasonDetail: String,
         httpStatusCode: Int?,
         hasSessionCookies: Bool,
-        mirrorHost: String
+        mirrorHost: String,
+        kind: Kind = .streamFailure
     ) {
+        self.kind = kind
         self.title = title
         self.reasonDetail = reasonDetail
         self.httpStatusCode = httpStatusCode

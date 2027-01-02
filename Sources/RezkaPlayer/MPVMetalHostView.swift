@@ -24,6 +24,27 @@ public final class MPVOpenGLLayer: CAOpenGLLayer {
     private var neuralGenBox: AnyObject?
     var onFrameDrawn: (() -> Void)?
 
+    // Счётчик подряд идущих ошибок `rezka_mpv_render_draw_gl`: при сбое mpv
+    // удерживаем последний валидный FBO слоя, а не «мусорное» содержимое буфера.
+    private var consecutiveRenderDrawFailures = 0
+    var onRenderDrawFailure: ((Int32, Int) -> Void)?
+
+    private func noteRenderDrawSuccess() {
+        stateLock.lock()
+        consecutiveRenderDrawFailures = 0
+        stateLock.unlock()
+    }
+
+    private func noteRenderDrawFailure(_ status: Int32) {
+        stateLock.lock()
+        consecutiveRenderDrawFailures += 1
+        let total = consecutiveRenderDrawFailures
+        stateLock.unlock()
+        if total >= 3 {
+            onRenderDrawFailure?(status, total)
+        }
+    }
+
     @available(macOS 15.4, *)
     private func resolveNeuralGen() -> AppleNeuralFrameGen? {
         guard AppleNeuralFrameGen.isAvailableOnThisMac else { return nil }
@@ -226,10 +247,16 @@ public final class MPVOpenGLLayer: CAOpenGLLayer {
                 if #available(macOS 15.4, *), let neural = resolveNeuralGen(), !neural.hasFailedPermanently {
                     if hasNewDecodedFrame,
                        let cap = neural.beginCaptureNewMPVFrame(in: ctx, mode: flowMode, now: now) {
-                        _ = rezka_mpv_render_draw_gl(rCtx, cap.fbo, cap.width, cap.height)
-                        glFlush()
-                        rezka_mpv_render_report_swap(rCtx)
-                        neural.submitNeuralInterpolation(mode: flowMode)
+                        let capStatus = rezka_mpv_render_draw_gl(rCtx, cap.fbo, cap.width, cap.height)
+                        if capStatus == 0 {
+                            noteRenderDrawSuccess()
+                            glFlush()
+                            rezka_mpv_render_report_swap(rCtx)
+                            neural.submitNeuralInterpolation(mode: flowMode)
+                        } else {
+                            // mpv не смог отрисовать кадр в capture-слот — не кормим заготовку нейросети
+                            noteRenderDrawFailure(capStatus)
+                        }
                     }
                     let result = neural.drawCurrentPhase(
                         to: fbo,
@@ -246,7 +273,12 @@ public final class MPVOpenGLLayer: CAOpenGLLayer {
                         }
                     } else {
                         // Первый кадр до захвата в IOSurface или сбой инициализации — рисуем напрямую из mpv без чёрного экрана
-                        _ = rezka_mpv_render_draw_gl(rCtx, fbo, width, height)
+                        let drawStatus = rezka_mpv_render_draw_gl(rCtx, fbo, width, height)
+                        if drawStatus != 0 {
+                            noteRenderDrawFailure(drawStatus)
+                            return
+                        }
+                        noteRenderDrawSuccess()
                         glBindFramebuffer(GLenum(GL_FRAMEBUFFER), GLuint(fbo))
                         glFlush()
                         if hasNewDecodedFrame {
@@ -258,8 +290,13 @@ public final class MPVOpenGLLayer: CAOpenGLLayer {
                     // Фолбэк для macOS 14.0–15.3: наш GLSL Optical Flow
                     if hasNewDecodedFrame,
                        let captureFBO = fallbackGLSLGen.beginCaptureNewMPVFrame(width: width, height: height, now: now) {
-                        _ = rezka_mpv_render_draw_gl(rCtx, captureFBO, width, height)
-                        rezka_mpv_render_report_swap(rCtx)
+                        let capStatus = rezka_mpv_render_draw_gl(rCtx, captureFBO, width, height)
+                        if capStatus == 0 {
+                            noteRenderDrawSuccess()
+                            rezka_mpv_render_report_swap(rCtx)
+                        } else {
+                            noteRenderDrawFailure(capStatus)
+                        }
                     }
                     let phase = fallbackGLSLGen.computePhase(mode: flowMode, now: now)
                     fallbackGLSLGen.drawSynthesized(to: fbo, width: width, height: height, alpha: phase.alpha)
@@ -273,7 +310,14 @@ public final class MPVOpenGLLayer: CAOpenGLLayer {
                 if isAsynchronous {
                     _ = rezka_mpv_render_update(rCtx)
                 }
-                _ = rezka_mpv_render_draw_gl(rCtx, fbo, width, height)
+                let drawStatus = rezka_mpv_render_draw_gl(rCtx, fbo, width, height)
+                if drawStatus != 0 {
+                    // mpv не отрисовал кадр: держим в FBO последний валидный кадр слоя вместо
+                    // показа потенциально «мусорного» содержимого буфера (в т.ч. сплошного синего).
+                    noteRenderDrawFailure(drawStatus)
+                    return
+                }
+                noteRenderDrawSuccess()
                 // Restore CoreAnimation's IOSurface FBO binding after mpv resets GL state to defaults
                 glBindFramebuffer(GLenum(GL_FRAMEBUFFER), GLuint(fbo))
                 glFlush()

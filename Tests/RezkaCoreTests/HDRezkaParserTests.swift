@@ -55,6 +55,27 @@ struct HDRezkaParserTests {
         #expect(items[1].statusBadge == "2 сезон 13 серия")
     }
 
+    @Test("Распознаёт анонс ещё не вышедшего тайтла и не путает его с обычным статусом")
+    func parseUnreleasedAnnouncement() {
+        let announcementHTML = """
+        <h1 itemprop="name">Кочевники Ноэля</h1>
+        <div class="b-post__infolast">Фильм ещё не вышел — скоро в прокате</div>
+        <div class="b-post__description_text">Рождественская мелодрама.</div>
+        """
+        let pageURL = URL(string: "https://rezka.ag/films/drama/130671-kocevniki-noelia.html")!
+        let announcement = HDRezkaHTMLParser.parseDetailPage(from: announcementHTML, pageURL: pageURL, baseURL: baseURL)
+        #expect(announcement.isUnreleased)
+        #expect(announcement.statusText?.contains("ещё не вышел") == true)
+
+        let releasedHTML = """
+        <h1 itemprop="name">Разделение</h1>
+        <div class="b-post__infolast">Онлайн в качестве 1080p</div>
+        <div class="b-post__description_text">Офисный триллер.</div>
+        """
+        let released = HDRezkaHTMLParser.parseDetailPage(from: releasedHTML, pageURL: pageURL, baseURL: baseURL)
+        #expect(!released.isUnreleased)
+    }
+
     @Test("Parses rich detail page with metadata table, dubbings, schedule, recommendations, and reviews")
     func parseDetailPageWithRichBlocks() {
         let html = """

@@ -1743,8 +1743,19 @@ public final class AppState: ObservableObject {
     public func retryActiveStream() {
         guard let session = tabManager.activeTab, let detail = activeDetail else { return }
         triedFallbackURLs.removeAll()
+        let wasUnreleasedAnnouncement = streamDiagnosis?.kind == .unreleased
         streamDiagnosis = nil
         player.clearStreamError()
+        if wasUnreleasedAnnouncement {
+            // Для анонсов «проверить снова» должно заново скачать страницу с зеркала:
+            // премьера могла уже состояться, кэшированную страницу-анонс используем только как последний резерв.
+            detailCache.removeValue(forKey: detail.item.id)
+            Self.detailDiskQueue.async {
+                try? FileManager.default.removeItem(at: Self.detailDiskURL(for: detail.item.id))
+            }
+            rehydrateActiveTab(session, autoPlay: true)
+            return
+        }
         loadStreamForSession(session, detail: detail, autoPlay: true)
     }
 
@@ -6226,6 +6237,21 @@ public final class AppState: ObservableObject {
                     self.activeStreamBundle = self.mergeLocalEpisode(localEp, into: onlineBundle)
                 }
             }
+            return
+        }
+
+        // Анонс/ещё не вышедший тайтл: не мучим пользователя ошибкой зеркала, а спокойно объясняем, что релиза ещё нет.
+        if detail.isUnreleased {
+            streamLoadTask?.cancel()
+            isStartingPlayback = false
+            streamDiagnosis = StreamFailureDiagnosis(
+                title: "«\(detail.item.title)»: релиз ещё не состоялся",
+                reasonDetail: "Видео ещё не вышло, поэтому на зеркале пока нет потоков этой картины. Загляните чуть позже — вернитесь, когда состоится премьера.",
+                httpStatusCode: nil,
+                hasSessionCookies: true,
+                mirrorHost: config.mirror.currentScope.mirrorHost,
+                kind: .unreleased
+            )
             return
         }
 
