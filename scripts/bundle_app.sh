@@ -5,6 +5,8 @@ SCRIPT_DIR="${0:A:h}"
 PROJECT_DIR="${SCRIPT_DIR:h}"
 cd "$PROJECT_DIR"
 
+MODELS_DIR="${REZKAGLASS_MODELS_DIR:-$PROJECT_DIR/build/models}"
+
 echo "▸ Сборка RezkaGlass (Release, arm64)..."
 swift build -c release --arch arm64
 BIN_DIR="$(swift build -c release --arch arm64 --show-bin-path)"
@@ -19,6 +21,8 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
 cp "$BIN_DIR/RezkaGlassApp" "$MACOS_DIR/RezkaGlass"
 cp -R "$PROJECT_DIR/Shaders" "$RESOURCES_DIR/Shaders"
+"$SCRIPT_DIR/fetch_models.sh"
+cp -R "$MODELS_DIR" "$RESOURCES_DIR/Models"
 if [ ! -f "$PROJECT_DIR/Resources/AppIcon.icns" ] && [ -f "$PROJECT_DIR/Resources/AppIconSource.jpeg" ]; then
     swift "$SCRIPT_DIR/generate_icon.swift" \
         "$PROJECT_DIR/Resources/AppIconSource.jpeg" \
@@ -56,9 +60,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.3.0</string>
+    <string>1.3.1</string>
     <key>CFBundleVersion</key>
-    <string>130</string>
+    <string>131</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

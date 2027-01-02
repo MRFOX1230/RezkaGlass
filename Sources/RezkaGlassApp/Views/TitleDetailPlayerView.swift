@@ -425,6 +425,23 @@ struct TitleDetailPlayerView: View {
                                 .strokeBorder(Color.white.opacity(palette.isDark ? 0.16 : 0.45), lineWidth: 0.9)
                         )
 
+                    if appState.isActiveDetailPlaceholder {
+                        // Пока полная карточка тайтла не пришла с зеркала, не показываем интерактивные кнопки:
+                        // после загрузки над «Продолжить» появляется трейлер/статус, вёрстка сдвигается,
+                        // и первый клик по «Закладкам»/«Нравится» иначе попадал в кнопку запуска видео.
+                        VStack(spacing: 11) {
+                            ShimmerSkeletonBar(width: 224, height: 38, cornerRadius: 12, isDark: palette.isDark)
+                            ShimmerSkeletonBar(width: 224, height: 38, cornerRadius: 11, isDark: palette.isDark)
+                            ShimmerSkeletonBar(width: 224, height: 36, cornerRadius: 10, isDark: palette.isDark)
+                            if !detail.isSeriesPlayer {
+                                ShimmerSkeletonBar(width: 224, height: 36, cornerRadius: 11, isDark: palette.isDark)
+                            }
+                            HStack(spacing: 8) {
+                                ShimmerSkeletonBar(width: 108, height: 33, cornerRadius: 10, isDark: palette.isDark)
+                                ShimmerSkeletonBar(width: 108, height: 33, cornerRadius: 10, isDark: palette.isDark)
+                            }
+                        }
+                    } else {
                     // Кнопка «Смотреть трейлер» (светлая мягкая капсула прямо под постером, как в референсе)
                     if detail.hasTrailer {
                         Button {
@@ -562,6 +579,7 @@ struct TitleDetailPlayerView: View {
                         }
                         .buttonStyle(.plain)
                         .help("Не интересно — скроем из рекомендаций и понизим похожие")
+                    }
                     }
                 }
                 .frame(width: 224)
@@ -914,6 +932,7 @@ struct TitleDetailPlayerView: View {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .strokeBorder(palette.border, lineWidth: 0.75)
                 )
+                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             .menuStyle(.borderlessButton)
         } else {

@@ -220,6 +220,19 @@ public final class AppState: ObservableObject {
         guard let activeId = tabManager.activeTabID else { return false }
         return offlineTabIDs.contains(activeId)
     }
+
+    /// Идёт ли сейчас показ временной заглушки страницы тайтла до прихода полной карточки с зеркала.
+    /// Нужно, чтобы интерактивные кнопки шапки не появлялись до финальной раскладки (иначе клик,
+    /// нацеленный на «Закладки»/«Нравится», после сдвига вёрстки попадает в кнопку «Продолжить»).
+    public var isActiveDetailPlaceholder: Bool {
+        guard let detail = activeDetail else { return false }
+        return detail.dubbings.isEmpty
+            && detail.seasons.isEmpty
+            && detail.releasedEpisodes.isEmpty
+            && detail.description == AppState.placeholderDetailDescription
+    }
+
+    public static let placeholderDetailDescription = "Загрузка информации о тайтле с зеркала HDRezka..."
     private var systemThemeObserver: NSObjectProtocol?
     private var pipWindowController: PiPWindowController?
     private var fullscreenWindowController: FullscreenPlayerWindowController?
@@ -253,6 +266,8 @@ public final class AppState: ObservableObject {
     private let mediaKeys = MediaKeyController()
 
     private var detailCache: [String: MediaDetail] = [:]
+    /// Удалённые постеры офлайн-тайтлов (titleId -> remote URL), переживают удаление офлайн-версии.
+    private var offlineRemotePosterByTitleId: [String: URL] = [:]
     private var reactionKeysCache: [String: Set<String>] = [:]
     nonisolated private static let detailDiskQueue = DispatchQueue(label: "com.rezkaglass.detailcache.io", qos: .utility)
     nonisolated private static let detailCacheDir: URL = {
@@ -323,6 +338,13 @@ public final class AppState: ObservableObject {
             self?.catalogClient ?? CatalogClient()
         }
         self.downloadManager.reloadForCurrentDirectory()
+        self.downloadManager.$offlineTitles
+            .sink { [weak self] titles in
+                guard let self else { return }
+                self.cacheOfflineRemotePosters(from: titles)
+                self.sanitizeStaleProgressPosters()
+            }
+            .store(in: &cancellables)
 
         self.updater.onStatusBanner = { [weak self] message in
             self?.statusBanner = message
@@ -405,7 +427,7 @@ public final class AppState: ObservableObject {
                         title: tab.title,
                         originalTitle: tab.originalTitle,
                         contentType: tab.contentType,
-                        posterURL: tab.posterURL,
+                        posterURL: self.resolvedProgressPosterURL(for: tab),
                         pageURL: tab.pageURL,
                         season: tab.season,
                         episode: tab.episode,
@@ -458,7 +480,7 @@ public final class AppState: ObservableObject {
                     title: tab.title,
                     originalTitle: tab.originalTitle,
                     contentType: tab.contentType,
-                    posterURL: tab.posterURL,
+                    posterURL: self.resolvedProgressPosterURL(for: tab),
                     pageURL: tab.pageURL,
                     season: tab.season,
                     episode: tab.episode,
@@ -2485,8 +2507,12 @@ public final class AppState: ObservableObject {
     public func removeServerHistoryEntry(_ entry: ServerWatchHistoryEntry) {
         serverWatchHistory.removeAll { $0.id == entry.id }
         watchHistory = serverWatchHistory.map(\.item)
-        if let saveId = entry.removeSaveId, !saveId.isEmpty {
-            Task {
+        let saveId = entry.removeSaveId
+        let titleId = entry.item.id
+        Task {
+            await progressStore.removeProgressForTitle(titleId: titleId)
+            await refreshContinueWatching()
+            if let saveId, !saveId.isEmpty {
                 try? await catalogClient.removeContinueWatchingEntry(saveId: saveId)
             }
         }
@@ -2978,11 +3004,11 @@ public final class AppState: ObservableObject {
 
             guard !Task.isCancelled else { return }
 
-            // 4. Нейросетевой семантический скоринг (EmbeddingGemma 2 на Metal GPU, если модель скачана и включена)
+            // 4. Нейросетевой семантический скоринг (встроенная EmbeddingGemma 2 на Metal GPU)
             var semanticSignals: [String: SemanticMatchSignal] = [:]
             let useSemantic = await MainActor.run { [weak self] () -> Bool in
                 guard let self else { return false }
-                return self.config.ratings.semanticEmbeddingsEnabled && self.semanticEmbeddings.isModelDownloaded
+                return self.semanticEmbeddings.isModelDownloaded
             }
             if useSemantic && !collected.isEmpty && !historySnapshot.isEmpty {
                 var itemsToEmbed: [(key: String, text: String)] = []
@@ -4622,10 +4648,129 @@ public final class AppState: ObservableObject {
         }
     }
 
+    nonisolated private static func remotePosterURL(_ url: URL?) -> URL? {
+        guard let url, !url.isFileURL, let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else { return nil }
+        return url
+    }
+
+    private func cacheOfflineRemotePosters(from titles: [OfflineTitleRecord]) {
+        for rec in titles {
+            guard let remote = Self.remotePosterURL(rec.detailSnapshot.item.posterURL) else { continue }
+            offlineRemotePosterByTitleId[rec.id] = remote
+        }
+    }
+
+    /// Известные удалённые постеры по titleId (для восстановления локальных URL после удаления офлайн-версии).
+    private func knownRemotePosterMap() -> [String: URL] {
+        var map: [String: URL] = [:]
+        for (id, url) in offlineRemotePosterByTitleId {
+            if let remote = Self.remotePosterURL(url) { map[id] = remote }
+        }
+        for rec in downloadManager.offlineTitles where map[rec.id] == nil {
+            if let remote = Self.remotePosterURL(rec.detailSnapshot.item.posterURL) { map[rec.id] = remote }
+        }
+        if let detail = activeDetail, map[detail.item.id] == nil,
+           let remote = Self.remotePosterURL(detail.item.posterURL) {
+            map[detail.item.id] = remote
+        }
+        for (id, detail) in detailCache where map[id] == nil {
+            if let remote = Self.remotePosterURL(detail.item.posterURL) { map[id] = remote }
+        }
+        for entry in serverWatchHistory where map[entry.item.id] == nil {
+            if let remote = Self.remotePosterURL(entry.item.posterURL) { map[entry.item.id] = remote }
+        }
+        for item in watchHistory where map[item.id] == nil {
+            if let remote = Self.remotePosterURL(item.posterURL) { map[item.id] = remote }
+        }
+        for item in bookmarks where map[item.id] == nil {
+            if let remote = Self.remotePosterURL(item.posterURL) { map[item.id] = remote }
+        }
+        for item in catalogItems where map[item.id] == nil {
+            if let remote = Self.remotePosterURL(item.posterURL) { map[item.id] = remote }
+        }
+        return map
+    }
+
+    private func remotePosterURL(forTitleId titleId: String) -> URL? {
+        if let cached = offlineRemotePosterByTitleId[titleId],
+           let remote = Self.remotePosterURL(cached) {
+            return remote
+        }
+        if let detail = activeDetail, detail.item.id == titleId,
+           let remote = Self.remotePosterURL(detail.item.posterURL) {
+            return remote
+        }
+        if let detail = detailCache[titleId],
+           let remote = Self.remotePosterURL(detail.item.posterURL) {
+            return remote
+        }
+        if let rec = downloadManager.offlineTitles.first(where: { $0.id == titleId }),
+           let remote = Self.remotePosterURL(rec.detailSnapshot.item.posterURL) {
+            return remote
+        }
+        if let entry = serverWatchHistory.first(where: { $0.item.id == titleId }),
+           let remote = Self.remotePosterURL(entry.item.posterURL) {
+            return remote
+        }
+        if let item = bookmarks.first(where: { $0.id == titleId }),
+           let remote = Self.remotePosterURL(item.posterURL) {
+            return remote
+        }
+        return nil
+    }
+
+    /// Постер для записи прогресса: для локальных файлов офлайн-постера предпочитаем удалённый URL,
+    /// чтобы после удаления офлайн-версии полка «Продолжить просмотр» не теряла постер.
+    private func resolvedProgressPosterURL(for tab: TabSession) -> URL? {
+        if let poster = tab.posterURL, poster.isFileURL {
+            // Пока офлайн-постер реально есть на диске — сохраняем локальный (работает и без сети).
+            if FileManager.default.fileExists(atPath: poster.path) {
+                return poster
+            }
+            return remotePosterURL(forTitleId: tab.titleId) ?? poster
+        }
+        return tab.posterURL ?? remotePosterURL(forTitleId: tab.titleId)
+    }
+
+    private func hasStaleProgressPoster(in records: [WatchProgressRecord]) -> Bool {
+        records.contains { rec in
+            guard let poster = rec.posterURL, poster.isFileURL else { return false }
+            return !FileManager.default.fileExists(atPath: poster.path)
+        }
+    }
+
+    private func sanitizeStaleProgressPosters() {
+        var remoteMap = knownRemotePosterMap()
+        // Для уже удалённых до запуска приложения офлайн-тайтлов пробуем восстановить удалённый постер
+        // из локального дискового кэша деталей страницы (без сетевых запросов).
+        for rec in continueWatching where remoteMap[rec.titleId] == nil {
+            guard let poster = rec.posterURL, poster.isFileURL,
+                  !FileManager.default.fileExists(atPath: poster.path) else { continue }
+            guard let disk = Self.loadDetailFromDiskCache(titleId: rec.titleId),
+                  let remote = Self.remotePosterURL(disk.item.posterURL) else { continue }
+            remoteMap[rec.titleId] = remote
+            if detailCache[rec.titleId] == nil {
+                detailCache[rec.titleId] = disk
+            }
+        }
+        guard !remoteMap.isEmpty else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let changed = await self.progressStore.replaceFilePosters(remoteByTitleId: remoteMap)
+            if changed > 0 {
+                await self.refreshContinueWatching()
+            }
+        }
+    }
+
     public func refreshContinueWatching() async {
         let items = await progressStore.continueWatchingItems(autoHideCompleted: config.player.autoHideCompleted)
         if self.continueWatching != items {
             self.continueWatching = items
+        }
+        if hasStaleProgressPoster(in: items) {
+            sanitizeStaleProgressPosters()
         }
         let nextPending = await progressStore.pendingSyncItems().count
         if self.pendingSyncCount != nextPending {
@@ -5064,7 +5209,9 @@ public final class AppState: ObservableObject {
     /// Явный запуск воспроизведения на текущей вкладке (по клику на «Смотреть», кнопку Play, Пробел или выбор серии).
     /// Видео НЕ подгружается фоном при простом открытии страницы тайтла — только по команде пользователя.
     public func startActiveTabPlayback() {
-        guard let session = tabManager.activeTab, let detail = activeDetail else { return }
+        guard let session = tabManager.activeTab,
+              let detail = activeDetail,
+              !isActiveDetailPlaceholder else { return }
         if player.currentStreamURL != nil && loadedPlayerTabID == session.id {
             player.setPaused(false)
             return
@@ -5303,7 +5450,7 @@ public final class AppState: ObservableObject {
         )
         self.activeDetail = MediaDetail(
             item: placeholderItem,
-            description: "Загрузка информации о тайтле с зеркала HDRezka...",
+            description: AppState.placeholderDetailDescription,
             dubbings: [],
             seasons: []
         )

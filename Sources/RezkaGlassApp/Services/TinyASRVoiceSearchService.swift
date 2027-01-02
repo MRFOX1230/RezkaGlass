@@ -4,7 +4,8 @@ import TinyASR
 
 /// Локальный офлайн-движок голосового поиска на базе **Telegram TinyASR** (`en-ru-uk`, INT4 Zipformer + Silero VAD).
 /// - Работает 100% на устройстве (Apple Silicon ~120× realtime, аудио никуда не отправляется).
-/// - Автоматически один раз скачивает компактную модель (~36 МБ) в `~/Library/Application Support/RezkaGlass/TinyASR/`.
+/// - Компактная модель (~38 МБ) поставляется прямо внутри приложения (`Contents/Resources/Models/TinyASR`),
+///   поэтому голосовой поиск работает сразу, без доустановки (сетевой fallback оставлен на случай отсутствия ресурсов).
 /// - Захватывает микрофон через `AVAudioEngine`, конвертирует в 16 kHz mono Float32 и стримит текст в реальном времени.
 @MainActor
 public final class TinyASRVoiceSearchService: ObservableObject {
@@ -96,7 +97,28 @@ public final class TinyASRVoiceSearchService: ObservableObject {
 
     public init() {}
 
+    /// Каталог со встроенными моделями TinyASR внутри `.app` (если ресурсы на месте).
+    private static var bundledModelsDirectory: URL? {
+        let fm = FileManager.default
+        var candidates: [URL] = []
+        if let resourceURL = Bundle.main.resourceURL {
+            candidates.append(resourceURL.appendingPathComponent("Models/TinyASR", isDirectory: true))
+        }
+        candidates.append(Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/Models/TinyASR", isDirectory: true))
+        for dir in candidates {
+            let asr = dir.appendingPathComponent("\(modelPackName).tzf")
+            let vad = dir.appendingPathComponent("silero_vad.onnx")
+            if fm.fileExists(atPath: asr.path), fm.fileExists(atPath: vad.path) {
+                return dir
+            }
+        }
+        return nil
+    }
+
     public static var modelsDirectory: URL {
+        if let bundled = bundledModelsDirectory {
+            return bundled
+        }
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
         let dir = appSupport.appendingPathComponent("RezkaGlass/TinyASR", isDirectory: true)
@@ -158,7 +180,7 @@ public final class TinyASRVoiceSearchService: ObservableObject {
                 return
             }
 
-            // 2. Скачиваем модель TinyASR (en-ru-uk + Silero VAD), если её ещё нет на диске
+            // 2. Модель TinyASR уже встроена в приложение; скачиваем только если встроенных ресурсов нет
             if !self.isModelDownloaded {
                 do {
                     try await self.downloadModelsIfNeeded()

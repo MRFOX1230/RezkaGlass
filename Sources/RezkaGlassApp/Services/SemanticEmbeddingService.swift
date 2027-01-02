@@ -4,7 +4,7 @@ import GemmaEmbed
 import RezkaCore
 
 /// Локальный нейросетевой сервис семантических эмбеддингов на базе Google EmbeddingGemma 2 (Metal GPU, Apple Silicon).
-/// - Полностью офлайн после однократной загрузки `embeddinggemma-2-Q8_0.gguf` (~310 МБ).
+/// - Модель `embeddinggemma-2-Q8_0.gguf` (~310 МБ) поставляется прямо внутри приложения (`Contents/Resources/Models`).
 /// - Персистентный кэш 256-мерных Matryoshka-векторов на диске (повторные запросы = 0 мс).
 /// - Автоматическая выгрузка весов из VRAM/RAM через 60 с простоя, чтобы не отнимать память у libmpv.
 @MainActor
@@ -38,6 +38,7 @@ public final class SemanticEmbeddingService: ObservableObject {
 
     private let storageDir: URL
     private let modelFileURL: URL
+    private let isBundledModel: Bool
     private let cacheFileURL: URL
 
     private var loadedModel: EmbeddingModel?
@@ -52,11 +53,35 @@ public final class SemanticEmbeddingService: ObservableObject {
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
         let dir = appSupport.appendingPathComponent("RezkaGlass/EmbeddingGemma2", isDirectory: true)
         self.storageDir = dir
-        self.modelFileURL = dir.appendingPathComponent("embeddinggemma-2-Q8_0.gguf")
+        let legacyModelURL = dir.appendingPathComponent("embeddinggemma-2-Q8_0.gguf")
+        if let bundled = Self.bundledModelURL() {
+            self.modelFileURL = bundled
+            self.isBundledModel = true
+        } else {
+            self.modelFileURL = legacyModelURL
+            self.isBundledModel = false
+        }
         self.cacheFileURL = dir.appendingPathComponent("vectors_256d_v1.json")
 
         refreshLocalStatus()
         loadCacheInBackground()
+    }
+
+    /// Ищет веса модели во встроенных ресурсах приложения (`Contents/Resources/Models/EmbeddingGemma2`).
+    private static func bundledModelURL() -> URL? {
+        let fm = FileManager.default
+        let candidates: [URL?] = [
+            Bundle.main.url(
+                forResource: "embeddinggemma-2-Q8_0",
+                withExtension: "gguf",
+                subdirectory: "Models/EmbeddingGemma2"
+            ),
+            Bundle.main.url(forResource: "embeddinggemma-2-Q8_0", withExtension: "gguf")
+        ]
+        for case let url? in candidates where fm.fileExists(atPath: url.path) {
+            return url
+        }
+        return nil
     }
 
     public func refreshLocalStatus() {
@@ -77,7 +102,7 @@ public final class SemanticEmbeddingService: ObservableObject {
         }
     }
 
-    /// Скачивает официальный файл `embeddinggemma-2-Q8_0.gguf` (~310 МБ) через нативный URLSessionDownloadTask.
+    /// Запасной путь загрузки `embeddinggemma-2-Q8_0.gguf`, если модель почему-то отсутствует во встроенных ресурсах.
     public func downloadModel(onComplete: (() -> Void)? = nil) {
         guard !state.isBusy else { return }
         if isModelDownloaded {
@@ -142,7 +167,9 @@ public final class SemanticEmbeddingService: ObservableObject {
         loadedModel = nil
         vectorCache.removeAll()
         cachedVectorCount = 0
-        try? FileManager.default.removeItem(at: modelFileURL)
+        if !isBundledModel {
+            try? FileManager.default.removeItem(at: modelFileURL)
+        }
         try? FileManager.default.removeItem(at: cacheFileURL)
         refreshLocalStatus()
     }

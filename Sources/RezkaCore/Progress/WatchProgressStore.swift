@@ -9,7 +9,7 @@ public struct WatchProgressRecord: Identifiable, Codable, Hashable, Sendable {
     public let title: String
     public let originalTitle: String?
     public let contentType: ContentType
-    public let posterURL: URL?
+    public var posterURL: URL?
     public let pageURL: URL
     public let season: Int
     public let episode: Int
@@ -217,6 +217,39 @@ public actor WatchProgressStore {
         records.removeValue(forKey: id)
         pendingSyncQueue.removeValue(forKey: id)
         persist()
+    }
+
+    /// Удаляет весь прогресс тайтла (все серии/озвучки) вместе с очередью синхронизации.
+    @discardableResult
+    public func removeProgressForTitle(titleId: String) -> Int {
+        let recordKeys = records.values.filter { $0.titleId == titleId }.map(\.id)
+        let queueKeys = pendingSyncQueue.values.filter { $0.titleId == titleId }.map(\.id)
+        guard !recordKeys.isEmpty || !queueKeys.isEmpty else { return 0 }
+        for key in recordKeys { records.removeValue(forKey: key) }
+        for key in queueKeys { pendingSyncQueue.removeValue(forKey: key) }
+        persist()
+        return recordKeys.count
+    }
+
+    /// Заменяет локальные (файловые) постеры записей на удалённые URL по `titleId`.
+    /// Нужно после удаления офлайн-версии, когда локальный файл постера исчез с диска.
+    /// Записи без известного удалённого URL не трогаем, чтобы постер можно было восстановить позже.
+    /// Возвращает количество обновлённых записей.
+    @discardableResult
+    public func replaceFilePosters(remoteByTitleId: [String: URL]) -> Int {
+        var changed = 0
+        for (key, var record) in records {
+            guard let poster = record.posterURL, poster.isFileURL else { continue }
+            guard !FileManager.default.fileExists(atPath: poster.path) else { continue }
+            guard let replacement = remoteByTitleId[record.titleId], !replacement.isFileURL else { continue }
+            record.posterURL = replacement
+            records[key] = record
+            changed += 1
+        }
+        if changed > 0 {
+            persist()
+        }
+        return changed
     }
 
     public func pendingSyncItems() -> [PendingProgressSyncItem] {

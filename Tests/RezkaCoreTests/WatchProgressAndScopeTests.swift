@@ -92,6 +92,91 @@ struct WatchProgressAndScopeTests {
         #expect(shelfShowAll.count == 2)
     }
 
+    @Test("Удаление записи из истории убирает весь прогресс тайтла и его очередь синхронизации")
+    func removeProgressForTitleClearsAllEpisodesAndQueue() async {
+        let tempBase = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rezkaglass-rm-title-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempBase) }
+
+        let scope = AccountMirrorScope(accountId: "tester", mirrorString: "https://rezka.ag")
+        let store = WatchProgressStore(scope: scope, baseDirectory: tempBase)
+        let urlA = URL(string: "https://rezka.ag/series/1-a.html")!
+        let urlB = URL(string: "https://rezka.ag/series/2-b.html")!
+
+        await store.saveProgress(WatchProgressRecord(
+            titleId: "1", title: "Сериал А", contentType: .series, pageURL: urlA,
+            season: 1, episode: 1, dubbingId: "111", positionSeconds: 300, durationSeconds: 2400
+        ))
+        await store.saveProgress(WatchProgressRecord(
+            titleId: "1", title: "Сериал А", contentType: .series, pageURL: urlA,
+            season: 1, episode: 2, dubbingId: "111", positionSeconds: 100, durationSeconds: 2400
+        ))
+        await store.saveProgress(WatchProgressRecord(
+            titleId: "2", title: "Сериал Б", contentType: .series, pageURL: urlB,
+            season: 1, episode: 1, dubbingId: "111", positionSeconds: 200, durationSeconds: 2400
+        ))
+
+        let removed = await store.removeProgressForTitle(titleId: "1")
+        #expect(removed == 2)
+        #expect(await store.allHistoryItems().map(\.titleId) == ["2"])
+        #expect(await store.pendingSyncItems().map(\.titleId) == ["2"])
+        #expect(await store.continueWatchingItems(autoHideCompleted: false).map(\.titleId) == ["2"])
+
+        // Изменение должно сохраниться на диск (пережить пересоздание стора).
+        let reloaded = WatchProgressStore(scope: scope, baseDirectory: tempBase)
+        #expect(await reloaded.allHistoryItems().map(\.titleId) == ["2"])
+        #expect(await reloaded.pendingSyncItems().map(\.titleId) == ["2"])
+
+        // Повторное удаление уже отсутствующего тайтла ничего не ломает.
+        #expect(await store.removeProgressForTitle(titleId: "1") == 0)
+    }
+
+    @Test("После удаления офлайн-версии локальный постер в прогрессе заменяется удалённым URL")
+    func replaceMissingFilePostersWithRemoteURLs() async {
+        let tempBase = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rezkaglass-poster-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempBase) }
+
+        let scope = AccountMirrorScope(accountId: "tester", mirrorString: "https://rezka.ag")
+        let store = WatchProgressStore(scope: scope, baseDirectory: tempBase)
+        let pageURL = URL(string: "https://rezka.ag/films/9-movie.html")!
+        let remotePoster = URL(string: "https://cdn.rezka.ag/poster/9.jpg")!
+        let existingFile = tempBase.appendingPathComponent("existing-poster.jpg")
+        let missingFile = tempBase.appendingPathComponent("missing-poster.jpg")
+        try? FileManager.default.createDirectory(at: tempBase, withIntermediateDirectories: true)
+        try? Data([1, 2, 3]).write(to: existingFile)
+
+        // Запись 1: локальный постер существует — не трогаем.
+        await store.saveProgress(WatchProgressRecord(
+            titleId: "1", title: "Фильм 1", contentType: .movie, posterURL: existingFile,
+            pageURL: pageURL, positionSeconds: 300, durationSeconds: 3600
+        ), enqueueRemoteSync: false)
+        // Запись 2: локальный постер удалён — заменяем на удалённый.
+        await store.saveProgress(WatchProgressRecord(
+            titleId: "2", title: "Фильм 2", contentType: .movie, posterURL: missingFile,
+            pageURL: pageURL, positionSeconds: 300, durationSeconds: 3600
+        ), enqueueRemoteSync: false)
+        // Запись 3: локальный постер удалён, удалённого URL нет — оставляем как есть до появления URL.
+        await store.saveProgress(WatchProgressRecord(
+            titleId: "3", title: "Фильм 3", contentType: .movie, posterURL: missingFile,
+            pageURL: pageURL, positionSeconds: 300, durationSeconds: 3600
+        ), enqueueRemoteSync: false)
+
+        let changed = await store.replaceFilePosters(remoteByTitleId: ["2": remotePoster, "3": missingFile])
+        #expect(changed == 1)
+
+        let records = Dictionary(uniqueKeysWithValues: await store.allHistoryItems().map { ($0.titleId, $0) })
+        #expect(records["1"]?.posterURL == existingFile)
+        #expect(records["2"]?.posterURL == remotePoster)
+        #expect(records["3"]?.posterURL == missingFile)
+
+        // Замена сохраняется на диск, повторный вызов ничего не меняет.
+        let reloaded = WatchProgressStore(scope: scope, baseDirectory: tempBase)
+        let reloadedRecords = Dictionary(uniqueKeysWithValues: await reloaded.allHistoryItems().map { ($0.titleId, $0) })
+        #expect(reloadedRecords["2"]?.posterURL == remotePoster)
+        #expect(await store.replaceFilePosters(remoteByTitleId: ["2": remotePoster]) == 0)
+    }
+
     @Test("Никогда не парсит заглушку «Проверяем, что вы не бот!» как название фильма")
     func antiBotPageNeverParsedAsMovieTitle() {
         let challengeHTML = """
@@ -404,7 +489,10 @@ struct WatchProgressAndScopeTests {
         #expect(ranked.last?.normalizedKey == "астрал")
         // Топ-2 должны быть из позитивных интересов, причём векторный MMR разводит два почти одинаковых космических фильма
         let top2 = ranked.prefix(2).map(\.normalizedKey)
-        #expect(top2.contains("прибытие"))
+        // Векторный MMR разводит почти одинаковые «Прибытие» и «Марсианин», поэтому в топ-2 попадает
+        // один из космических фильмов и второй интерес пользователя — ситком.
         #expect(top2.contains("парки и зоны отдыха"))
+        #expect(top2.contains("прибытие") || top2.contains("марсианин"))
+        #expect(!top2.contains("астрал"))
     }
 }
