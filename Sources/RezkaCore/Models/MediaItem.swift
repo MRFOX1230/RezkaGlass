@@ -860,9 +860,22 @@ public struct MediaDetail: Codable, Hashable, Sendable {
         self.genreSlugs = genreSlugs
     }
 
-    /// Тайтл ещё не вышел в прокат/эфир: зеркало может держать страницу-анонс без потоков.
+    /// На странице тайтла на зеркале вообще нет плеера: нет ни озвучек, ни активного переводчика,
+    /// ни встроенного потока, ни сезонов/вышедших серий.
+    public var hasNoOnlineVideo: Bool {
+        initialStream == nil
+            && dubbings.isEmpty
+            && activeDubbingId == nil
+            && seasons.isEmpty
+            && releasedEpisodes.isEmpty
+    }
+
+    /// Тайтл ещё не вышел в прокат/эфир: зеркало держит страницу-анонс без плеера и потоков.
     /// Такое состояние показываем пользователю спокойной карточкой «релиз ещё не состоялся», а не ошибкой загрузки.
     public var isUnreleased: Bool {
+        // Если на странице уже есть озвучки, сезоны или встроенный поток — тайтл точно доступен к просмотру.
+        guard hasNoOnlineVideo else { return false }
+
         let markers = [
             "анонс",
             "скоро",
@@ -877,14 +890,17 @@ public struct MediaDetail: Codable, Hashable, Sendable {
             "tba",
             "to be announced"
         ]
-        let texts = [statusText, releaseDateText, slogan].compactMap { $0?.lowercased() }
+        let texts = [statusText, releaseDateText, item.statusBadge].compactMap { $0?.lowercased() }
         if texts.contains(where: { text in markers.contains { text.contains($0) } }) {
             return true
         }
-        if let year = item.year, year > Calendar.current.component(.year, from: Date()) {
-            return initialStream == nil && seasons.isEmpty && releasedEpisodes.isEmpty
+        // На страницах-анонсах HDRezka часто вообще нет текста статуса и даты выхода,
+        // а год релиза — текущий, будущий или конец прошлого года (релиз ещё не добрался до онлайн-проката).
+        let currentYear = Calendar.current.component(.year, from: Date())
+        if let year = item.year {
+            return year >= currentYear - 1
         }
-        return false
+        return true
     }
 
     public func nextEpisode(afterSeason season: Int, episode: Int) -> EpisodeInfo? {

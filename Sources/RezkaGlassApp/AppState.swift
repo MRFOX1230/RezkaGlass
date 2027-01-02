@@ -5440,10 +5440,16 @@ public final class AppState: ObservableObject {
                     self.loadedPlayerContextKey = self.playerContextKey(for: normalizedSession)
                     self.loadStreamForSession(normalizedSession, detail: cached, autoPlay: true)
                     self.detectIntroOutroIfNeeded(duration: max(normalizedSession.duration, self.player.duration, 1440))
-                } else if self.player.currentStreamURL != nil
-                    || abs(self.player.currentTime - normalizedSession.playbackTimestamp) >= 0.5
-                    || abs(self.player.duration - normalizedSession.duration) >= 0.5 {
-                    self.player.stopForIdle(preserveTime: normalizedSession.playbackTimestamp, preserveDuration: normalizedSession.duration)
+                } else {
+                    if !self.offlineTabIDs.contains(session.id),
+                       let unreleasedDiag = self.makeUnreleasedDiagnosis(for: cached) {
+                        self.streamDiagnosis = unreleasedDiag
+                    }
+                    if self.player.currentStreamURL != nil
+                        || abs(self.player.currentTime - normalizedSession.playbackTimestamp) >= 0.5
+                        || abs(self.player.duration - normalizedSession.duration) >= 0.5 {
+                        self.player.stopForIdle(preserveTime: normalizedSession.playbackTimestamp, preserveDuration: normalizedSession.duration)
+                    }
                 }
             }
             return
@@ -5552,6 +5558,10 @@ public final class AppState: ObservableObject {
                         self.loadStreamForSession(latestSession, detail: detail, autoPlay: true)
                         self.detectIntroOutroIfNeeded(duration: max(latestSession.duration, self.player.duration, 1440))
                     } else {
+                        if !self.offlineTabIDs.contains(session.id),
+                           let unreleasedDiag = self.makeUnreleasedDiagnosis(for: detail) {
+                            self.streamDiagnosis = unreleasedDiag
+                        }
                         // Не подгружаем видеопоток фоном при простом открытии страницы тайтла — старт только по клику Play!
                         self.player.stopForIdle(preserveTime: latestSession.playbackTimestamp, preserveDuration: latestSession.duration)
                     }
@@ -6240,21 +6250,6 @@ public final class AppState: ObservableObject {
             return
         }
 
-        // Анонс/ещё не вышедший тайтл: не мучим пользователя ошибкой зеркала, а спокойно объясняем, что релиза ещё нет.
-        if detail.isUnreleased {
-            streamLoadTask?.cancel()
-            isStartingPlayback = false
-            streamDiagnosis = StreamFailureDiagnosis(
-                title: "«\(detail.item.title)»: релиз ещё не состоялся",
-                reasonDetail: "Видео ещё не вышло, поэтому на зеркале пока нет потоков этой картины. Загляните чуть позже — вернитесь, когда состоится премьера.",
-                httpStatusCode: nil,
-                hasSessionCookies: true,
-                mirrorHost: config.mirror.currentScope.mirrorHost,
-                kind: .unreleased
-            )
-            return
-        }
-
         // Если вкладка открыта строго в офлайн-режиме, а файла нет — не лезем в сеть
         if isOfflineTab {
             streamLoadTask?.cancel()
@@ -6266,6 +6261,16 @@ public final class AppState: ObservableObject {
                 hasSessionCookies: true,
                 mirrorHost: "offline"
             )
+            return
+        }
+
+        // Анонс/ещё не вышедший тайтл или страница без плеера: не мучим пользователя ошибкой зеркала,
+        // а спокойно объясняем, что релиза/видео ещё нет.
+        if let unreleasedDiag = makeUnreleasedDiagnosis(for: detail) {
+            streamLoadTask?.cancel()
+            isStartingPlayback = false
+            player.stopForIdle(preserveTime: 0, preserveDuration: 0)
+            streamDiagnosis = unreleasedDiag
             return
         }
 
@@ -6403,17 +6408,49 @@ public final class AppState: ObservableObject {
                 if case .antiBotChallenge(let url) = error {
                     self.antiBotChallengeURL = url
                 }
-                self.streamDiagnosis = await catalogClient.diagnoseStreamFailure(
-                    streamURL: nil,
-                    mpvError: error.localizedDescription
-                )
+                if let unreleasedDiag = self.makeUnreleasedDiagnosis(for: detail) {
+                    self.streamDiagnosis = unreleasedDiag
+                } else {
+                    self.streamDiagnosis = await catalogClient.diagnoseStreamFailure(
+                        streamURL: nil,
+                        mpvError: error.localizedDescription
+                    )
+                }
             } catch {
-                self.streamDiagnosis = await catalogClient.diagnoseStreamFailure(
-                    streamURL: nil,
-                    mpvError: error.localizedDescription
-                )
+                if let unreleasedDiag = self.makeUnreleasedDiagnosis(for: detail) {
+                    self.streamDiagnosis = unreleasedDiag
+                } else {
+                    self.streamDiagnosis = await catalogClient.diagnoseStreamFailure(
+                        streamURL: nil,
+                        mpvError: error.localizedDescription
+                    )
+                }
             }
         }
+    }
+
+    private func makeUnreleasedDiagnosis(for detail: MediaDetail) -> StreamFailureDiagnosis? {
+        guard detail.description != AppState.placeholderDetailDescription else { return nil }
+        guard detail.hasNoOnlineVideo else { return nil }
+        let isInUpcoming = upcomingItems.contains(where: { $0.id == detail.item.id })
+        if detail.isUnreleased || isInUpcoming {
+            return StreamFailureDiagnosis(
+                title: "«\(detail.item.title)»: релиз ещё не состоялся",
+                reasonDetail: "Видео ещё не вышло, поэтому на зеркале пока нет потоков этой картины. Загляните чуть позже — вернитесь, когда состоится премьера.",
+                httpStatusCode: nil,
+                hasSessionCookies: true,
+                mirrorHost: config.mirror.currentScope.mirrorHost,
+                kind: .unreleased
+            )
+        }
+        return StreamFailureDiagnosis(
+            title: "«\(detail.item.title)»: видео пока недоступно",
+            reasonDetail: "На странице этого тайтла на зеркале пока нет плеера и доступных озвучек. Попробуйте проверить позже.",
+            httpStatusCode: nil,
+            hasSessionCookies: true,
+            mirrorHost: config.mirror.currentScope.mirrorHost,
+            kind: .unreleased
+        )
     }
 
     // MARK: - Сохранение настроек

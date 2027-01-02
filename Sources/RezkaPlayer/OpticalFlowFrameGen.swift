@@ -358,11 +358,16 @@ final class OpticalFlowFrameGen {
 
     private func clearFBOToBlack(fbo: GLuint, width: Int32, height: Int32) {
         guard fbo != 0 else { return }
+        var prevFBO: GLint = 0
+        glGetIntegerv(GLenum(GL_DRAW_FRAMEBUFFER_BINDING), &prevFBO)
+        var prevViewport: [GLint] = [0, 0, 0, 0]
+        glGetIntegerv(GLenum(GL_VIEWPORT), &prevViewport)
         glBindFramebuffer(GLenum(GL_FRAMEBUFFER), fbo)
         glViewport(0, 0, width, height)
         glClearColor(0, 0, 0, 1)
         glClear(GLbitfield(GL_COLOR_BUFFER_BIT))
-        glBindFramebuffer(GLenum(GL_FRAMEBUFFER), 0)
+        glBindFramebuffer(GLenum(GL_FRAMEBUFFER), GLuint(prevFBO))
+        glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3])
     }
 
     private func createColorFBO(width: Int32, height: Int32, internalFormat: GLint, format: GLenum, type: GLenum) -> (GLuint, GLuint) {

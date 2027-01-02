@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import QuartzCore
 import OpenGL.GL3
 import CMPVBridge
 @testable import RezkaCore
@@ -401,5 +402,91 @@ struct MPVRenderAndShaderTests {
         // Следующее воспроизведение должно инициализироваться начисто
         #expect(engine.ensureInitialized() == true)
         engine.shutdown()
+    }
+
+    @Test("MPVOpenGLLayer.draw renders non-black non-blue frames with anime4kFast + mitchell (3x ML) and off")
+    func liveMPVOpenGLLayerDrawWithNeuralFrameGen() async throws {
+        let engine = MPVEngine.shared
+        guard engine.isLibMPVAvailable else { return }
+
+        #expect(engine.ensureInitialized() == true)
+        guard let glCtx = engine.sharedGLContext, let pix = engine.sharedPixelFormat else {
+            Issue.record("Missing shared GL context")
+            return
+        }
+
+        let layer = MPVOpenGLLayer()
+        layer.bounds = CGRect(x: 0, y: 0, width: 640, height: 360)
+        engine.attachLayer(layer)
+        defer {
+            engine.detachLayer(layer)
+            engine.applyEnhancement(preset: .off, interpolation: .off)
+            engine.stopForIdle()
+        }
+
+        var fbo: GLuint = 0
+        var tex: GLuint = 0
+        let width: Int32 = 640
+        let height: Int32 = 360
+        CGLLockContext(glCtx)
+        CGLSetCurrentContext(glCtx)
+        glGenTextures(1, &tex)
+        glBindTexture(GLenum(GL_TEXTURE_2D), tex)
+        glTexParameteri(GLenum(GL_TEXTURE_2D), GLenum(GL_TEXTURE_MIN_FILTER), GL_LINEAR)
+        glTexParameteri(GLenum(GL_TEXTURE_2D), GLenum(GL_TEXTURE_MAG_FILTER), GL_LINEAR)
+        glTexImage2D(GLenum(GL_TEXTURE_2D), 0, GL_RGBA8, width, height, 0, GLenum(GL_RGBA), GLenum(GL_UNSIGNED_BYTE), nil)
+        glGenFramebuffers(1, &fbo)
+        glBindFramebuffer(GLenum(GL_FRAMEBUFFER), fbo)
+        glFramebufferTexture2D(GLenum(GL_FRAMEBUFFER), GLenum(GL_COLOR_ATTACHMENT0), GLenum(GL_TEXTURE_2D), tex, 0)
+        CGLUnlockContext(glCtx)
+        defer {
+            CGLLockContext(glCtx)
+            CGLSetCurrentContext(glCtx)
+            if fbo != 0 { glDeleteFramebuffers(1, &fbo) }
+            if tex != 0 { glDeleteTextures(1, &tex) }
+            CGLUnlockContext(glCtx)
+        }
+
+        engine.suppressOffscreenFrameSkip = true
+        defer { engine.suppressOffscreenFrameSkip = false }
+
+        engine.applyEnhancement(preset: .anime4kFast, interpolation: .mitchell)
+        engine.loadRawTarget("av://lavfi:testsrc2=size=640x360:rate=24:duration=6", autoPlay: true)
+        layer.setBlankFrame(false)
+
+        var renderedNonBlack = 0
+        var solidBlueFrames = 0
+        var pixels = [UInt8](repeating: 0, count: Int(width * height * 4))
+
+        for i in 0..<80 {
+            try await Task.sleep(nanoseconds: 25_000_000)
+            CGLLockContext(glCtx)
+            CGLSetCurrentContext(glCtx)
+            glBindFramebuffer(GLenum(GL_FRAMEBUFFER), fbo)
+            glViewport(0, 0, width, height)
+            CGLUnlockContext(glCtx)
+
+            layer.draw(inCGLContext: glCtx, pixelFormat: pix, forLayerTime: CACurrentMediaTime(), displayTime: nil)
+
+            CGLLockContext(glCtx)
+            CGLSetCurrentContext(glCtx)
+            glBindFramebuffer(GLenum(GL_FRAMEBUFFER), fbo)
+            glReadPixels(0, 0, width, height, GLenum(GL_RGBA), GLenum(GL_UNSIGNED_BYTE), &pixels)
+            CGLUnlockContext(glCtx)
+
+            var nonBlack = 0
+            var pureBlue = 0
+            var sampled = 0
+            for idx in stride(from: 0, to: pixels.count, by: 64) {
+                sampled += 1
+                let r = Int(pixels[idx]), g = Int(pixels[idx + 1]), b = Int(pixels[idx + 2])
+                if r + g + b > 30 { nonBlack += 1 }
+                if r < 10 && g < 10 && b > 200 { pureBlue += 1 }
+            }
+            if nonBlack > 100 { renderedNonBlack += 1 }
+            if pureBlue > sampled * 8 / 10 { solidBlueFrames += 1 }
+        }
+        #expect(renderedNonBlack > 10, "MPVOpenGLLayer.draw must render real non-black frames (got \(renderedNonBlack))")
+        #expect(solidBlueFrames == 0, "Must never render solid blue frames (got \(solidBlueFrames))")
     }
 }

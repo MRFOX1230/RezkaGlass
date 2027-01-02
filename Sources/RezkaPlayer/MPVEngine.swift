@@ -497,7 +497,9 @@ public final class MPVEngine: ObservableObject {
             self?.recordDrawnFrame()
         }
         layer.onRenderDrawFailure = { [weak self] status, count in
-            self?.log("mpv_render_draw_gl: ошибка \(status) (\(count) подряд) — удерживаем последний валидный кадр")
+            Task { @MainActor [weak self] in
+                self?.log("mpv_render_draw_gl: ошибка \(status) (\(count) подряд)")
+            }
         }
         self.activeGLLayer = layer
         syncLayerTiming()

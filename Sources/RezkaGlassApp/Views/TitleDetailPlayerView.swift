@@ -1286,6 +1286,7 @@ struct TitleDetailPlayerView: View {
                     Color.black
                         .contentShape(Rectangle())
                         .onTapGesture {
+                            guard appState.streamDiagnosis?.kind != .unreleased else { return }
                             registerPointerActivity()
                             appState.startActiveTabPlayback()
                         }
@@ -1295,16 +1296,18 @@ struct TitleDetailPlayerView: View {
 
                 PlayerDiagnosticsOverlayView()
 
-                PlayerOverlayView(
-                    detail: detail,
-                    hud: hud,
-                    showStatsOverlay: $showStatsOverlay,
-                    isPiPMode: Binding(
-                        get: { appState.isPiPMode },
-                        set: { appState.setPiPMode($0) }
-                    ),
-                    onInteraction: { registerPointerActivity() }
-                )
+                if appState.streamDiagnosis?.kind != .unreleased {
+                    PlayerOverlayView(
+                        detail: detail,
+                        hud: hud,
+                        showStatsOverlay: $showStatsOverlay,
+                        isPiPMode: Binding(
+                            get: { appState.isPiPMode },
+                            set: { appState.setPiPMode($0) }
+                        ),
+                        onInteraction: { registerPointerActivity() }
+                    )
+                }
             }
         }
         .frame(width: playerW, height: playerH)
@@ -2022,11 +2025,14 @@ private struct UnwatchedVideoPreviewOverlay: View {
     }
 
     private var showPosterForUnwatched: Bool {
-        !hasStartedForCurrentStream
+        if appState.streamDiagnosis?.kind == .unreleased {
+            return true
+        }
+        return !hasStartedForCurrentStream
             && !player.isPlaying
             && player.currentStreamURL == nil
             && knownTimestamp < 0.5
-            && (appState.streamDiagnosis?.kind == .unreleased || appState.streamDiagnosis == nil)
+            && appState.streamDiagnosis == nil
             && player.lastStreamError == nil
             && player.isLibMPVAvailable
     }

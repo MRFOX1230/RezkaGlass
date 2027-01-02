@@ -287,6 +287,11 @@ final class AppleNeuralFrameGen {
         return (GLint(inputSlots[writeInputIndex].fbo), procWidth, procHeight)
     }
 
+    /// Откатывает состояние захвата, если `rezka_mpv_render_draw_gl` вернул ошибку при записи в capture-слот.
+    func abortCurrentCapture() {
+        resetHistory()
+    }
+
     /// Запускает асинхронный расчёт ML-кадра(ов) на Apple Neural Engine для новой пары `(prev, curr)` в `computePair`.
     /// Если предыдущий кадр заканчивает расчёт (осталось 1–2 мс), ставит задачу в `queuedJob` — она стартанёт мгновенно.
     func submitNeuralInterpolation(mode: OpticalFlowOutputMode) {
@@ -589,6 +594,7 @@ final class AppleNeuralFrameGen {
 
         glBindFramebuffer(GLenum(GL_FRAMEBUFFER), GLuint(targetFBO))
         glViewport(vpX, vpY, vpW, vpH)
+        glColorMask(GLboolean(GL_TRUE), GLboolean(GL_TRUE), GLboolean(GL_TRUE), GLboolean(GL_TRUE))
         glDisable(GLenum(GL_SCISSOR_TEST))
         glDisable(GLenum(GL_BLEND))
         glDisable(GLenum(GL_DEPTH_TEST))
@@ -880,17 +886,25 @@ final class AppleNeuralFrameGen {
             return nil
         }
 
-        // IOSurface/CVPixelBuffer не обнуляются при создании: если VTFrameProcessor или mpv не запишут
-        // кадр целиком, на экран может попасть «мусорный» цвет (в т.ч. сплошная синяя плоскость).
-        // Явно заполняем буфер чёрным, чтобы любой сбой отрисовки был безопасным, а не артефактным.
-        Self.clearPixelBufferToOpaqueBlack(pixelBuffer)
+        var prevFBO: GLint = 0
+        glGetIntegerv(GLenum(GL_DRAW_FRAMEBUFFER_BINDING), &prevFBO)
+        var prevViewport: [GLint] = [0, 0, 0, 0]
+        glGetIntegerv(GLenum(GL_VIEWPORT), &prevViewport)
 
         var fbo: GLuint = 0
         glGenFramebuffers(1, &fbo)
         glBindFramebuffer(GLenum(GL_FRAMEBUFFER), fbo)
         glFramebufferTexture2D(GLenum(GL_FRAMEBUFFER), GLenum(GL_COLOR_ATTACHMENT0), GLenum(GL_TEXTURE_RECTANGLE), tex, 0)
         let fbStatus = glCheckFramebufferStatus(GLenum(GL_FRAMEBUFFER))
-        glBindFramebuffer(GLenum(GL_FRAMEBUFFER), 0)
+        if fbStatus == GLenum(GL_FRAMEBUFFER_COMPLETE) {
+            // Очищаем IOSurface-слот в GPU-домене (без CPU lock после CGLTexImageIOSurface2D):
+            // обнуляет неинициализированную VRAM до первого кадра mpv/ANE.
+            glViewport(0, 0, width, height)
+            glClearColor(0, 0, 0, 1)
+            glClear(GLbitfield(GL_COLOR_BUFFER_BIT))
+        }
+        glBindFramebuffer(GLenum(GL_FRAMEBUFFER), GLuint(prevFBO))
+        glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3])
 
         guard fbStatus == GLenum(GL_FRAMEBUFFER_COMPLETE) else {
             glDeleteFramebuffers(1, &fbo)
@@ -899,15 +913,6 @@ final class AppleNeuralFrameGen {
         }
 
         return IOSurfaceSlot(pixelBuffer: pixelBuffer, surface: ioSurface, tex: tex, fbo: fbo)
-    }
-
-    private static func clearPixelBufferToOpaqueBlack(_ pixelBuffer: CVPixelBuffer) {
-        let lockStatus = CVPixelBufferLockBaseAddress(pixelBuffer, [])
-        guard lockStatus == kCVReturnSuccess, let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return }
-        let height = CVPixelBufferGetHeight(pixelBuffer)
-        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-        memset(base, 0, height * bytesPerRow)
-        CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
     }
 
     /// Полностью освобождает все привязанные `IOSurface`-текстуры, FBO, VAO, GLSL-шейдеры в текущем `CGLContextObj`

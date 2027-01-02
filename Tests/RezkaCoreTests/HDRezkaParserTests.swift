@@ -55,24 +55,40 @@ struct HDRezkaParserTests {
         #expect(items[1].statusBadge == "2 сезон 13 серия")
     }
 
-    @Test("Распознаёт анонс ещё не вышедшего тайтла и не путает его с обычным статусом")
+    @Test("Распознаёт анонс ещё не вышедшего тайтла (с текстом и без плеера) и не путает с вышедшим тайтлом")
     func parseUnreleasedAnnouncement() {
         let announcementHTML = """
         <h1 itemprop="name">Кочевники Ноэля</h1>
         <div class="b-post__infolast">Фильм ещё не вышел — скоро в прокате</div>
         <div class="b-post__description_text">Рождественская мелодрама.</div>
         """
-        let pageURL = URL(string: "https://rezka.ag/films/drama/130671-kocevniki-noelia.html")!
+        let pageURL = URL(string: "https://rezka.ag/films/drama/95232-kocevniki-noelia.html")!
         let announcement = HDRezkaHTMLParser.parseDetailPage(from: announcementHTML, pageURL: pageURL, baseURL: baseURL)
+        #expect(announcement.hasNoOnlineVideo)
         #expect(announcement.isUnreleased)
         #expect(announcement.statusText?.contains("ещё не вышел") == true)
 
+        // Реальная страница-анонс HDRezka без b-post__infolast и без плеера/озвучек
+        let currentYear = Calendar.current.component(.year, from: Date())
+        let bareAnnouncementHTML = """
+        <h1 itemprop="name">Леди Баг и Супер-Кот. Возвращение</h1>
+        <a href="/year/\(currentYear)/">\(currentYear)</a>
+        <div class="b-post__description_text">Скоро в кино.</div>
+        """
+        let bareAnnouncement = HDRezkaHTMLParser.parseDetailPage(from: bareAnnouncementHTML, pageURL: pageURL, baseURL: baseURL)
+        #expect(bareAnnouncement.hasNoOnlineVideo)
+        #expect(bareAnnouncement.isUnreleased)
+
+        // Вышедший тайтл с плеером никогда не помечается как анонс, даже если в слогане есть «скоро»
         let releasedHTML = """
         <h1 itemprop="name">Разделение</h1>
         <div class="b-post__infolast">Онлайн в качестве 1080p</div>
+        <tr><td class="l"><h2>Слоган</h2></td><td>«Скоро всё изменится»</td></tr>
+        <script>sof.tv.initCDNMoviesEvents(95232, 111, false, false, false, false, {"streams":""});</script>
         <div class="b-post__description_text">Офисный триллер.</div>
         """
         let released = HDRezkaHTMLParser.parseDetailPage(from: releasedHTML, pageURL: pageURL, baseURL: baseURL)
+        #expect(!released.hasNoOnlineVideo)
         #expect(!released.isUnreleased)
     }
 
